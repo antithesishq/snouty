@@ -209,7 +209,9 @@ fn shell_shows_boot_console_runs_commands_and_poweroff_stops_qemu() {
     let Some(iso) = environment_iso() else { return };
     let mut simulation = Simulation::shell(&iso, "3m");
     let (boot, environment) = simulation.open_shell();
-    let boot_log = fs::read_to_string(environment.run_dir.join("boot.log")).unwrap();
+    // The console of a real environment can write bytes that are not UTF-8.
+    let boot_log = fs::read(environment.run_dir.join("boot.log")).unwrap();
+    let boot_log = String::from_utf8_lossy(&boot_log);
     let line = boot_log
         .lines()
         .map(str::trim)
@@ -335,6 +337,31 @@ fn logs_directory(output: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("no logs directory in\n{output}"))
         .1;
     PathBuf::from(line.trim())
+}
+
+/// The environment's kernel reboots on panic, and `-no-reboot` turns that
+/// reboot into QEMU's exit, so the shell fails at once instead of hanging.
+#[test]
+fn a_kernel_panic_in_the_shell_stops_qemu_and_keeps_the_logs() {
+    let Some(iso) = environment_iso() else { return };
+    let mut simulation = Simulation::shell(&iso, "3m");
+    let (_, environment) = simulation.open_shell();
+    simulation
+        .session
+        .send_line("echo c > /proc/sysrq-trigger")
+        .unwrap();
+    let (code, output) = simulation.finish();
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("kernel panicked"), "{output}");
+    assert!(output.contains("sysrq triggered crash"), "{output}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while kill(environment.qemu, None).is_ok() {
+        assert!(Instant::now() < deadline, "QEMU survived the panic");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let logs = logs_directory(&output);
+    assert_eq!(logs, environment.run_dir);
+    assert!(logs.join("boot.log").is_file());
 }
 
 #[test]

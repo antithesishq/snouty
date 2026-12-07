@@ -33,9 +33,53 @@ struct Greeting {
 enum Message<T> {
     Reply(Reply<T>),
     Event {
-        #[serde(rename = "event")]
-        _event: IgnoredAny,
+        event: String,
+        #[serde(default)]
+        data: EventData,
     },
+}
+
+#[derive(Default, Deserialize)]
+struct EventData {
+    reason: Option<String>,
+}
+
+/// Why QEMU stopped the machine, from its `SHUTDOWN` event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShutdownReason {
+    /// The guest powered itself off.
+    GuestShutdown,
+    /// The guest rebooted, which `-no-reboot` turns into a stop. A kernel
+    /// that reboots on panic ends up here too.
+    GuestReset,
+    /// The guest reported a panic through pvpanic.
+    GuestPanic,
+    /// Any other reason that QEMU names, such as `host-signal`.
+    Other(String),
+}
+
+impl ShutdownReason {
+    fn parse(reason: &str) -> Self {
+        match reason {
+            "guest-shutdown" => Self::GuestShutdown,
+            "guest-reset" => Self::GuestReset,
+            "guest-panic" => Self::GuestPanic,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+impl std::fmt::Display for ShutdownReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GuestShutdown => f.write_str("the simulation environment powered off"),
+            Self::GuestReset => {
+                f.write_str("the simulation environment rebooted, or its kernel panicked")
+            }
+            Self::GuestPanic => f.write_str("the simulation environment's kernel panicked"),
+            Self::Other(reason) => write!(f, "QEMU stopped the simulation environment ({reason})"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,6 +129,23 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Qmp<R, W> {
             )
             .ok_or_else(|| eyre!("QEMU reported no forward to guest port {guest_port}:\n{table}"))?
             .wrap_err_with(|| format!("QEMU reported an invalid host port:\n{table}"))
+    }
+
+    /// Reads events until QEMU reports that it stopped the machine.
+    pub async fn shutdown_reason(mut self) -> Result<ShutdownReason> {
+        loop {
+            let line = self.read_line().await?;
+            let message = serde_json::from_str::<Message<IgnoredAny>>(&line)
+                .wrap_err_with(|| format!("unexpected QMP message: {line}"))?;
+            if let Message::Event { event, data } = message
+                && event == "SHUTDOWN"
+            {
+                return Ok(data.reason.map_or_else(
+                    || ShutdownReason::Other("unknown".to_owned()),
+                    |reason| ShutdownReason::parse(&reason),
+                ));
+            }
+        }
     }
 
     async fn execute<T: DeserializeOwned>(&mut self, command: &str) -> Result<T> {
@@ -168,6 +229,40 @@ mod tests {
             error.to_string().contains("has not been found"),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn reads_the_reason_of_the_shutdown_event() {
+        for (reason, expected) in [
+            ("guest-shutdown", ShutdownReason::GuestShutdown),
+            ("guest-reset", ShutdownReason::GuestReset),
+            ("guest-panic", ShutdownReason::GuestPanic),
+            (
+                "host-signal",
+                ShutdownReason::Other("host-signal".to_owned()),
+            ),
+        ] {
+            // QEMU 8.2's events when the guest stops, after negotiation.
+            let session = format!(
+                "{}\n{}\n{}\n{}\n",
+                SESSION.lines().next().unwrap(),
+                r#"{"return": {}}"#,
+                r#"{"timestamp": {"seconds": 1, "microseconds": 2}, "event": "RTC_CHANGE", "data": {"offset": 0, "qom-path": "/machine/unattached/device[8]"}}"#,
+                format_args!(
+                    r#"{{"timestamp": {{"seconds": 3, "microseconds": 4}}, "event": "SHUTDOWN", "data": {{"guest": true, "reason": "{reason}"}}}}"#
+                ),
+            );
+            let qmp = Qmp::connect(session.as_bytes(), Vec::new()).await.unwrap();
+            assert_eq!(qmp.shutdown_reason().await.unwrap(), expected, "{reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn end_of_stream_before_a_shutdown_is_a_disconnect() {
+        let session = SESSION.lines().take(2).collect::<Vec<_>>().join("\n");
+        let qmp = Qmp::connect(session.as_bytes(), Vec::new()).await.unwrap();
+        let error = qmp.shutdown_reason().await.unwrap_err();
+        assert!(error.is::<Disconnected>(), "{error:?}");
     }
 
     #[tokio::test]

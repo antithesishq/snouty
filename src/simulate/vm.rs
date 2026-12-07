@@ -17,7 +17,7 @@ use super::firmware::platform_firmware;
 use super::{
     SimulatePlatform,
     events::{self, EventKind},
-    qmp::{self, Qmp},
+    qmp::{self, Qmp, ShutdownReason},
     serial::serial_lines,
 };
 
@@ -111,8 +111,13 @@ impl SeaBiosConsoleFilter {
     }
 }
 
+type QemuQmp = Qmp<tokio::process::ChildStdout, tokio::process::ChildStdin>;
+
 pub struct Vm {
     child: Child,
+    /// Reads QMP events after boot, and ends with the reason of the
+    /// `SHUTDOWN` event that QEMU sends before it exits.
+    shutdown: Option<tokio::task::JoinHandle<Result<ShutdownReason>>>,
     client_key: Option<ClientKey>,
     ssh_config: PathBuf,
     run_dir: PathBuf,
@@ -207,7 +212,16 @@ impl Vm {
                 }
             ))
             .args(["-nodefaults", "-smp", "1", "-m"])
-            .arg(memory_mib.to_string());
+            .arg(memory_mib.to_string())
+            // A reboot or a panic stops QEMU, with a SHUTDOWN reason that
+            // tells it from a poweroff, instead of booting the environment
+            // again or hanging. pvpanic reports a panic only when the guest
+            // kernel has its driver.
+            .args(["-no-reboot", "-action", "panic=exit-failure", "-device"])
+            .arg(match platform {
+                SimulatePlatform::Amd64 => "pvpanic",
+                SimulatePlatform::Arm64 => "pvpanic-pci",
+            });
         // The read-only EROFS image of the workload images, which the environment
         // imports at boot. `if=virtio` cannot set the serial that names it.
         command
@@ -265,6 +279,7 @@ impl Vm {
         let qmp_output = child.stdout.take().expect("QEMU stdout is piped");
         let mut vm = Self {
             child,
+            shutdown: None,
             client_key: Some(client_key),
             ssh_config: run_dir.join("ssh_config"),
             instrumentation: run_dir.join("instrumentation.log"),
@@ -272,13 +287,14 @@ impl Vm {
         };
         let mut boot_console = BootConsole::new(boot_output);
         let result = async {
-            tokio::time::timeout_at(deadline, vm.forward_ssh(qmp_output, qmp_input))
+            let qmp = tokio::time::timeout_at(deadline, vm.forward_ssh(qmp_output, qmp_input))
                 .await
                 .map_err(|_| {
                     eyre!(
                         "simulation environment startup timed out waiting for QEMU to forward SSH"
                     )
                 })??;
+            vm.shutdown = Some(tokio::spawn(qmp.shutdown_reason()));
             vm.wait_ready(&mut boot_console, deadline).await
         }
         .await;
@@ -291,20 +307,20 @@ impl Vm {
     }
 
     /// Writes the SSH configuration for the port that QEMU forwards to the
-    /// environment's sshd. QEMU keeps running when the QMP connection closes.
+    /// environment's sshd, and returns the QMP connection.
     async fn forward_ssh(
         &self,
         output: std::process::ChildStdout,
         input: std::process::ChildStdin,
-    ) -> Result<()> {
-        let port = async {
-            Qmp::connect(
+    ) -> Result<QemuQmp> {
+        let (qmp, port) = async {
+            let mut qmp = Qmp::connect(
                 tokio::process::ChildStdout::from_std(output)?,
                 tokio::process::ChildStdin::from_std(input)?,
             )
-            .await?
-            .host_forward_port(22)
-            .await
+            .await?;
+            let port = qmp.host_forward_port(22).await?;
+            Ok::<_, color_eyre::Report>((qmp, port))
         }
         .await
         .map_err(|error| {
@@ -325,7 +341,7 @@ impl Vm {
                 client_key.identity_file.display()
             ),
         )?;
-        Ok(())
+        Ok(qmp)
     }
 
     async fn wait_ready(
@@ -477,17 +493,38 @@ impl Vm {
         Ok(running)
     }
 
-    pub async fn wait_for_poweroff(&mut self, grace: Duration) -> Result<bool> {
+    /// Waits up to `grace` for QEMU to exit, and returns why it stopped the
+    /// machine; `None` when QEMU still runs.
+    pub async fn wait_for_stop(&mut self, grace: Duration) -> Result<Option<ShutdownReason>> {
         let deadline = Instant::now() + grace;
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                self.client_key.take();
-                return Ok(status.success());
-            }
+        while self.is_running()? {
             if Instant::now() >= deadline {
-                return Ok(false);
+                return Ok(None);
             }
             sleep(Duration::from_millis(50)).await;
+        }
+        Ok(Some(self.shutdown_reason().await))
+    }
+
+    /// Why QEMU stopped the machine, once it has exited.
+    pub async fn shutdown_reason(&mut self) -> ShutdownReason {
+        let unknown = || ShutdownReason::Other("no shutdown reported".to_owned());
+        let Some(task) = self.shutdown.take() else {
+            return unknown();
+        };
+        // QEMU sends the event before it exits, so the task is done or about
+        // to be.
+        match timeout(Duration::from_secs(1), task).await {
+            Ok(Ok(Ok(reason))) => reason,
+            Ok(Ok(Err(error))) => {
+                log::debug!("reading the QMP shutdown event failed: {error:#}");
+                unknown()
+            }
+            Ok(Err(error)) => {
+                log::debug!("the QMP event reader failed: {error}");
+                unknown()
+            }
+            Err(_) => unknown(),
         }
     }
 
@@ -639,6 +676,7 @@ mod tests {
         let pid = Pid::from_raw(child.id().cast_signed());
         let vm = Vm {
             child,
+            shutdown: None,
             client_key: Some(ClientKey {
                 _directory: tempfile::tempdir_in(run_dir.path()).unwrap(),
                 identity_file: PathBuf::new(),
@@ -664,6 +702,7 @@ mod tests {
         child.wait().unwrap();
         let mut vm = Vm {
             child,
+            shutdown: None,
             client_key: Some(ClientKey {
                 _directory: key_directory,
                 identity_file: PathBuf::new(),

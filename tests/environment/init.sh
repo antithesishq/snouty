@@ -18,6 +18,8 @@
 # 5. When sshd listens, one ssh_ready line goes to the second serial port
 #    (ttyS1), which snouty saves as instrumentation.log.
 # 6. `poweroff` and `poweroff -f` power off the machine, so QEMU exits.
+# 7. A kernel panic reboots at once (`panic=-1` in default.nix). QEMU runs with
+#    -no-reboot, so it exits.
 #
 # It does not implement the services that a Compose run needs, such as
 # systemd, podman or the fault injector.

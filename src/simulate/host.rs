@@ -16,6 +16,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use super::{
     events::{self, Event, Failure},
     images::Images,
+    qmp::ShutdownReason,
     serial::{LogStream, MAX_RECORD_BYTES, serial_lines},
     vm::{BootOutput, EnvironmentConnection, Vm},
 };
@@ -38,6 +39,9 @@ const WORKLOAD_KIND: &str = include_str!("assets/workload-kind.sh");
 const RECREATE: &str = include_str!("assets/recreate.sh");
 const STATUS: &str = include_str!("assets/status.sh");
 const ATTACH_READY: &str = "attach-ready";
+/// How long QEMU may take to stop after a shell drops SSH. The v68.0
+/// environment takes about 3 seconds to power off.
+const POWEROFF_GRACE: Duration = Duration::from_secs(10);
 const ENVIRONMENT_VERSION: &str = "v68.0";
 const ENVIRONMENT_ISO_ENV: &str = "SNOUTY_ENVIRONMENT_ISO";
 
@@ -575,7 +579,7 @@ pub(super) async fn run(
                         } => {},
                     }
                 } => {
-                    if !environment.is_running()? { bail!("QEMU exited unexpectedly\n{}", environment.boot_diagnostics()); }
+                    if !environment.is_running()? { let reason = environment.shutdown_reason().await; bail!("QEMU exited unexpectedly: {reason}\n{}", environment.boot_diagnostics()); }
                     if let WorkloadCycle::Running { entropy_at, ref workload } = cycle {
                         let status = tokio::time::timeout(Duration::from_secs(15), environment.run_script(STATUS)).await.wrap_err("health check timed out")?.wrap_err("checking service health")?;
                         if matches!(serde_json::from_str::<ComposerStatus>(&status).wrap_err("reading test composer status")?, ComposerStatus::Completed) {
@@ -871,13 +875,11 @@ pub(super) async fn shell(args: SimulateArgs, settings: &Settings) -> Result<Exi
         reason = signals.receive() => Err(reason),
         result = environment.interactive_shell() => Ok(result?),
     };
-    let powered_off = match shell {
-        Ok(status) if !status.success() => {
-            environment
-                .wait_for_poweroff(Duration::from_secs(2))
-                .await?
-        }
-        _ => false,
+    // `poweroff` in the shell drops SSH, so the shell fails. QEMU's reason
+    // for stopping the machine tells that from a crash.
+    let stopped = match shell {
+        Ok(status) if !status.success() => environment.wait_for_stop(POWEROFF_GRACE).await?,
+        _ => None,
     };
     eprintln!("Stopping simulation...");
     let shutdown_result = tokio::select! {
@@ -886,9 +888,17 @@ pub(super) async fn shell(args: SimulateArgs, settings: &Settings) -> Result<Exi
     };
     if let Ok(status) = shell
         && !status.success()
-        && !powered_off
     {
-        bail!("shell exited with status: {status}");
+        match stopped {
+            Some(ShutdownReason::GuestShutdown) => {}
+            Some(reason) => {
+                let diagnostics = environment.boot_diagnostics();
+                // The diagnostics name the directory for its logs.
+                let _ = run_dir.keep();
+                bail!("{reason}\n{diagnostics}");
+            }
+            None => bail!("shell exited with status: {status}"),
+        }
     }
     shutdown_result?;
     Ok(match shell {

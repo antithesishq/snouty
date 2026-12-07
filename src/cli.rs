@@ -676,15 +676,15 @@ pub struct LaunchArgs {
     )]
     pub duration: Option<HumanDuration>,
 
-    /// Compute hours for the run, setup included, at most 1000. One compute
-    /// hour is one core running for one hour. The minimum depends on
-    /// --performance-tier. The server default is 48. Requires tenant version
-    /// 67 or newer.
+    /// Compute hours for the run, setup included. One compute hour is one core
+    /// running for one hour. The minimum depends on --performance-tier, and
+    /// the tenant sets the maximum. The server default is 48. Requires tenant
+    /// version 67 or newer.
     #[arg(
         long,
-        value_parser = clap::value_parser!(u16).range(1..=1000),
+        value_parser = clap::value_parser!(u64).range(1..),
     )]
-    pub max_compute_hours: Option<u16>,
+    pub max_compute_hours: Option<u64>,
 
     #[arg(
         long,

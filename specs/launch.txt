@@ -40,12 +40,9 @@ stderr 'must be at least 1 minute'
 ! snouty launch --launcher basic_test --config-image config:latest --duration 59s
 stderr 'must be at least 1 minute'
 
-# --max-compute-hours must be a whole number, at most 1000. A value out of
-#    range fails at flag-parse time, before any request.
+# --max-compute-hours must be a whole number, at least 1, at flag-parse time.
 ! snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 0
-stderr 'invalid value .0. for .--max-compute-hours <MAX_COMPUTE_HOURS>.: 0 is not in 1..=1000'
-! snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 1001
-stderr '1001 is not in 1..=1000'
+stderr 'invalid value .0. for .--max-compute-hours'
 ! snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 48.5
 stderr 'invalid value .48\.5. for .--max-compute-hours'
 
@@ -105,9 +102,7 @@ stderr 'cannot be used with'
 
 # From --param, antithesis.max_compute_hours and antithesis.setup_timeout
 #    must be whole numbers, and the schema check names a field that is not.
-#    The schema does not check a range: the server sets it, and a tenant can
-#    have a higher limit. So a value outside the flag's range reaches the
-#    credentials check.
+#    The schema checks no range, so a large value reaches the credentials check.
 ! snouty launch --launcher basic_test --config-image config:latest --param antithesis.max_compute_hours=lots
 stderr 'antithesis\.max_compute_hours: .*'
 ! snouty launch --launcher basic_test --config-image config:latest --param antithesis.max_compute_hours=5000
@@ -325,7 +320,7 @@ snouty launch --launcher basic_test --config-image config:latest --max-compute-h
 
 # 6c5. --max-compute-hours sends `antithesis.max_compute_hours`. The minimum
 #    of each tier passes, with any setup timeout up to 30 minutes, and so does
-#    the maximum of 1000.
+#    a large value: the tenant sets the maximum.
 mock-server 200 '{"message":"Success","runId":"run-123"}'
 snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 12 --setup-timeout 30m --source ci-pipeline
 stderr '"antithesis.max_compute_hours": "12"'
@@ -337,8 +332,8 @@ mock-server 200 '{"message":"Success","runId":"run-123"}'
 snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 48 --performance-tier turbo --source ci-pipeline
 stderr '"antithesis.max_compute_hours": "48"'
 mock-server 200 '{"message":"Success","runId":"run-123"}'
-snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 1000 --source ci-pipeline
-stderr '"antithesis.max_compute_hours": "1000"'
+snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 5000 --source ci-pipeline
+stderr '"antithesis.max_compute_hours": "5000"'
 
 # 6c6. --setup-timeout sends `antithesis.setup_timeout` as whole minutes.
 mock-server 200 '{"message":"Success","runId":"run-123"}'

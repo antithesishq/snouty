@@ -487,6 +487,19 @@ fn parse_path_segment(value: &str, what: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// clap value parser for `--max-compute-hours`. The tenant sets the maximum,
+/// so this checks only the minimum; clap's `range(1..)` would name `u32::MAX`.
+fn parse_compute_hours(value: &str) -> Result<u32, String> {
+    match value.parse() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(hours) => Ok(hours),
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+            Err(format!("must be at most {}", u32::MAX))
+        }
+        Err(_) => Err("must be a whole number".to_owned()),
+    }
+}
+
 /// The actions of the Docker credential helper protocol.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum DockerCredentialAction {
@@ -682,9 +695,9 @@ pub struct LaunchArgs {
     /// version 67 or newer.
     #[arg(
         long,
-        value_parser = clap::value_parser!(u64).range(1..),
+        value_parser = parse_compute_hours,
     )]
-    pub max_compute_hours: Option<u64>,
+    pub max_compute_hours: Option<u32>,
 
     #[arg(
         long,

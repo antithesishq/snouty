@@ -25,9 +25,8 @@ Alternatively, pass a pre-built config image directly:
     --max-compute-hours 24
 
 --max-compute-hours sets the run's budget of compute hours. One compute hour is
-one core running for one hour. The tenant sets the maximum, and the launch fails
-above it. The server default is 48 compute hours. Requires tenant version 67 or
-newer.
+one core running for one hour. The tenant sets the maximum. The server default
+is 48 compute hours. Requires tenant version 67 or newer.
 
 The tier (--performance-tier) sets how many cores the run uses: 48 on standard
 (the default), 96 on fast and 192 on turbo. The budget buys its compute hours

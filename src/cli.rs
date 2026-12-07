@@ -1226,6 +1226,23 @@ mod tests {
         Cli::try_parse_from(args).expect("args should parse")
     }
 
+    /// A budget is a whole number from 1 to `u32::MAX`, and each refusal
+    /// names its bound.
+    #[test]
+    fn parse_compute_hours_accepts_1_to_u32_max() {
+        assert_eq!(parse_compute_hours("1"), Ok(1));
+        assert_eq!(parse_compute_hours("4294967295"), Ok(u32::MAX));
+        assert_eq!(parse_compute_hours("0").unwrap_err(), "must be at least 1");
+        assert_eq!(
+            parse_compute_hours("4294967296").unwrap_err(),
+            "must be at most 4294967295"
+        );
+        assert_eq!(
+            parse_compute_hours("48.5").unwrap_err(),
+            "must be a whole number"
+        );
+    }
+
     /// Each command without subcommands names its JSON shape with
     /// [`json`], so a new command cannot fall back to the generic help of
     /// the global flag.

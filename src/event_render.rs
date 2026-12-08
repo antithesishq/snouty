@@ -450,7 +450,7 @@ fn render_source(entry: &Value, detail: bool) -> String {
 /// Stateful renderer for one event stream. Feed it entries in stream order;
 /// it returns the exact text to print for each — dividers and blank-line
 /// separation included, no trailing newline.
-pub(crate) struct EventStreamRenderer {
+pub struct EventStreamRenderer {
     detail: bool,
     /// The previous event's input hash; `Some` also means at least one block
     /// was written, so the next divider needs a blank line above it.
@@ -458,7 +458,7 @@ pub(crate) struct EventStreamRenderer {
 }
 
 impl EventStreamRenderer {
-    pub(crate) fn new(detail: bool) -> Self {
+    pub fn new(detail: bool) -> Self {
         Self {
             detail,
             last_input_hash: None,
@@ -469,7 +469,7 @@ impl EventStreamRenderer {
     /// text may span several lines — a `moment` divider when the entry's input
     /// hash differs from the previous event's, the event line, and any
     /// indented detail lines.
-    pub(crate) fn render_entry(&mut self, entry: &Value) -> String {
+    pub fn render_entry(&mut self, entry: &Value) -> String {
         let mut out = String::new();
         self.write_entry(entry, &mut out)
             .expect("writing to a String cannot fail");

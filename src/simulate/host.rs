@@ -42,7 +42,7 @@ const ATTACH_READY: &str = "attach-ready";
 /// How long QEMU may take to stop after a shell drops SSH. The v68.0
 /// environment takes about 3 seconds to power off.
 const POWEROFF_GRACE: Duration = Duration::from_secs(10);
-const ENVIRONMENT_VERSION: &str = "v68.0";
+const ENVIRONMENT_VERSION: &str = "v69.0";
 const ENVIRONMENT_ISO_ENV: &str = "SNOUTY_ENVIRONMENT_ISO";
 
 #[derive(Deserialize)]

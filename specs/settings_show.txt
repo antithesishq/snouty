@@ -33,10 +33,10 @@ stdout '^api_cache_max_file_size +1000 B$'
 # 3. The text output is a table of the settings files that snouty read:
 #    the named file, which overrides the global one, then the global file.
 stdout '^TYPE +PATH$'
-stdout '^project +/.*/chosen\.toml$'
+stdout '^explicit +/.*/chosen\.toml$'
 set-env XDG_CONFIG_HOME ${WORK}/cfg
 snouty --settings chosen.toml settings show
-stdout '(?s)^project +/[^\n]*/chosen\.toml\nglobal +/[^\n]*/cfg/snouty/settings\.toml$'
+stdout '(?s)^explicit +/[^\n]*/chosen\.toml\nglobal +/[^\n]*/cfg/snouty/settings\.toml$'
 
 # 4. The credentials file follows the settings files, when it exists.
 cp credentials.toml cfg/snouty/credentials.toml
@@ -51,7 +51,7 @@ stdout '"tenant": "acme"'
 stdout '"registry": "registry.example.com/staging"'
 ! stdout '"profile"'
 stdout '"api_cache_max_file_size": 1000'
-stdout '(?s)"files": \[.*"type": "project",\n +"path": "/[^\n]*/chosen\.toml".*"type": "global",\n +"path": "/[^\n]*/cfg/snouty/settings\.toml".*"type": "credentials",\n +"path": "/[^\n]*/cfg/snouty/credentials\.toml"'
+stdout '(?s)"files": \[.*"type": "explicit",\n +"path": "/[^\n]*/chosen\.toml".*"type": "global",\n +"path": "/[^\n]*/cfg/snouty/settings\.toml".*"type": "credentials",\n +"path": "/[^\n]*/cfg/snouty/credentials\.toml"'
 
 -- cfg/snouty/settings.toml --
 registry = "global-registry"

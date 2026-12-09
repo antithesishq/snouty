@@ -6,7 +6,7 @@ Then it lists the settings files that snouty read: the settings file that you na
 
 `api_cache_max_file_size` is the largest API response that snouty caches. The text output shows it with a unit, such as `10.0 MiB`. The JSON value is a number of bytes.
 
-With {{ t("--json")? }}, the output is one object. `settings` holds each setting, with null for a setting that is not set and has no default. `files` lists the same files in the same order, each with its `type` (`project`, `global` or `credentials`) and `path`.
+With {{ t("--json")? }}, the output is one object. `settings` holds each setting, with null for a setting that is not set and has no default. `files` lists the same files in the same order, each with its `type` (`explicit`, `global` or `credentials`) and `path`.
 
 Examples:
   {{ t("snouty settings show")? }}

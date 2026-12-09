@@ -17,7 +17,7 @@ use crate::error::user_error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownPathKind {
     /// The settings file that `--settings` or `SNOUTY_SETTINGS_PATH` names.
-    Project,
+    Explicit,
     /// `settings.toml` in the global settings dir.
     Global,
     /// `credentials.toml` in the global settings dir.
@@ -27,7 +27,7 @@ pub enum KnownPathKind {
 impl fmt::Display for KnownPathKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Project => "project",
+            Self::Explicit => "explicit",
             Self::Global => "global",
             Self::Credentials => "credentials",
         })
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_loads_as_none_unless_it_is_required() {
-        let path = || KnownPath::new(KnownPathKind::Project, Path::new("/no/such/settings.toml"));
+        let path = || KnownPath::new(KnownPathKind::Explicit, Path::new("/no/such/settings.toml"));
         assert!(path().load(false).unwrap().is_none());
         let err = path().load(true).unwrap_err();
         assert_eq!(
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn invalid_toml_is_reported_with_path() {
         let file = KnownFile {
-            path: KnownPath::new(KnownPathKind::Project, Path::new("/some/settings.toml")),
+            path: KnownPath::new(KnownPathKind::Explicit, Path::new("/some/settings.toml")),
             text: "this is = = not toml".to_owned(),
         };
         let msg = file.load().unwrap_err().to_string();

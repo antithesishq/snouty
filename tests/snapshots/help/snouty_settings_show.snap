@@ -18,7 +18,7 @@ of bytes.
 
 With --json, the output is one object. `settings` holds each setting, with null
 for a setting that is not set and has no default. `files` lists the same files
-in the same order, each with its `type` (`project`, `global` or `credentials`)
+in the same order, each with its `type` (`explicit`, `global` or `credentials`)
 and `path`.
 
 Examples:

@@ -1352,7 +1352,7 @@ mod tests {
         );
         let named = SettingSource::File {
             path: KnownPath {
-                kind: KnownPathKind::Project,
+                kind: KnownPathKind::Explicit,
                 path: "/work/settings.toml".into(),
             },
             key: "registry".into(),

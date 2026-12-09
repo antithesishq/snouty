@@ -164,7 +164,7 @@ impl SettingsSources {
     /// then the global settings file.
     fn from_ambient(settings_path: Option<&Path>) -> Result<Self> {
         let named = match settings_path {
-            Some(path) => KnownPath::new(KnownPathKind::Project, path).load(true)?,
+            Some(path) => KnownPath::new(KnownPathKind::Explicit, path).load(true)?,
             None => None,
         };
         let global = load_global_file()?;
@@ -717,7 +717,7 @@ mod tests {
     }
 
     fn settings_file(contents: &str) -> LoadedFile {
-        loaded_file(KnownPathKind::Project, "/test/settings.toml", contents)
+        loaded_file(KnownPathKind::Explicit, "/test/settings.toml", contents)
     }
 
     /// Leaves out the environment, so the files alone decide the result.
@@ -819,7 +819,7 @@ mod tests {
         let source = |named: &str| {
             sources(
                 Some(loaded_file(
-                    KnownPathKind::Project,
+                    KnownPathKind::Explicit,
                     "/work/settings.toml",
                     named,
                 )),
@@ -848,7 +848,7 @@ mod tests {
             source("repository = \"named.example.com\"\n"),
             Some(SettingSource::File {
                 path: KnownPath {
-                    kind: KnownPathKind::Project,
+                    kind: KnownPathKind::Explicit,
                     path: PathBuf::from("/work/settings.toml"),
                 },
                 key: "repository".to_owned(),

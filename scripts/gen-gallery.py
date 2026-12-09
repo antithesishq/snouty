@@ -205,26 +205,28 @@ def _no_ambient_antithesis_env() -> dict[str, None]:
 # What snouty prints when the Antithesis API rate-limits a call that snouty's
 # own retries could not get through.
 RATE_LIMIT_MESSAGE = "you exceeded the Antithesis API rate limit"
-# The first wait after a rate limit that names no Retry-After. It doubles on
-# each further rate limit of the same command, up to RATE_LIMIT_MAX_BACKOFF.
+# The least wait after a rate limit. It doubles on each further rate limit of
+# the same command, up to RATE_LIMIT_MAX_BACKOFF.
 RATE_LIMIT_BACKOFF = 30.0
 RATE_LIMIT_MAX_BACKOFF = 600.0
-# The longest that one command waits out rate limits, in total, before the
-# gallery stops: a limit that never lifts means something else is wrong.
+# How long one command can stay rate-limited, from its first rate limit,
+# before the whole gallery stops: a limit that never lifts means something
+# else is wrong.
 RATE_LIMIT_MAX_WAIT = 3600.0
 
 
 def rate_limit_wait(result: Result, attempt: int) -> float | None:
     """How many seconds to wait before re-running the command of `result`, or
-    None when the API did not rate-limit it. snouty prints the server's
-    Retry-After as `retry after 30s (<time>)`; without one, the wait backs off
-    from RATE_LIMIT_BACKOFF by `attempt`, which counts from 1."""
+    None when the API did not rate-limit it. The wait backs off from
+    RATE_LIMIT_BACKOFF by `attempt`, which counts from 1, and is never shorter
+    than the server's Retry-After, which snouty prints as `retry after 30s
+    (<time>)`."""
     text = result.combined
     if RATE_LIMIT_MESSAGE not in " ".join(text.split()):
         return None
-    if m := re.search(r"retry\s+after\s+(\d+)s", text):
-        return float(m.group(1))
-    return min(RATE_LIMIT_BACKOFF * 2 ** (attempt - 1), RATE_LIMIT_MAX_BACKOFF)
+    backoff = min(RATE_LIMIT_BACKOFF * 2 ** (attempt - 1), RATE_LIMIT_MAX_BACKOFF)
+    m = re.search(r"retry\s+after\s+(\d+)s", text)
+    return max(backoff, float(m.group(1))) if m else backoff
 
 
 class Snouty:
@@ -249,9 +251,13 @@ class Snouty:
         self._children: set[pexpect.spawn | subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
         # While the API rate-limits the gallery, no command starts before
-        # `_resume_at` (a time.monotonic() value), in any thread.
+        # `_resume_at` (a time.monotonic() value), in any thread. Once one
+        # command has been rate-limited for RATE_LIMIT_MAX_WAIT, `_gave_up`
+        # stops every thread that waits or starts a command.
         self._resume_at = 0.0
         self._rate_limit_lock = threading.Lock()
+        self._gave_up = threading.Event()
+        self._gave_up_reason = ""
 
     def cleanup(self) -> None:
         shutil.rmtree(self._shim, ignore_errors=True)
@@ -297,26 +303,30 @@ class Snouty:
         `result_of` reads the capture's Result. A rate limit makes every
         thread wait before its next command, so the gallery slows down for
         the server, instead of failing or skipping a story."""
-        waited = 0.0
+        first_limit: float | None = None
         attempt = 0
         while True:
             with self._rate_limit_lock:
                 delay = self._resume_at - time.monotonic()
+            if self._gave_up.is_set() or (delay > 0 and self._gave_up.wait(delay)):
+                raise GalleryError(self._gave_up_reason)
             if delay > 0:
-                time.sleep(delay)
                 continue
             out = call()
             attempt += 1
             wait = rate_limit_wait(result_of(out), attempt)
             if wait is None:
                 return out
-            waited += wait
             command = shlex.join(["snouty", *args])
-            if waited > RATE_LIMIT_MAX_WAIT:
-                raise GalleryError(
+            now = time.monotonic()
+            first_limit = now if first_limit is None else first_limit
+            if now + wait - first_limit > RATE_LIMIT_MAX_WAIT:
+                self._gave_up_reason = (
                     f"the API rate-limited `{command}` for more than "
                     f"{RATE_LIMIT_MAX_WAIT / 60:.0f} minutes"
                 )
+                self._gave_up.set()
+                raise GalleryError(self._gave_up_reason)
             print(
                 f"  rate-limited: waiting {wait:.0f}s, then re-running `{command}`",
                 file=sys.stderr,

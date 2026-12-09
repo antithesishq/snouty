@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -905,6 +906,11 @@ class RateLimit(unittest.TestCase):
         )
         self.assertEqual(gallery.rate_limit_wait(self.result(stderr), 1), 42.0)
 
+    def test_wait_is_never_shorter_than_the_backoff(self):
+        stderr = self.LIMITED + "Suggestion: retry after 0s (2026-12-09T10:00:00Z)\n"
+        wait = gallery.rate_limit_wait(self.result(stderr), 2)
+        self.assertEqual(wait, 2 * gallery.RATE_LIMIT_BACKOFF)
+
     def test_wait_backs_off_without_a_retry_after(self):
         limited = self.result(self.LIMITED)
         waits = [gallery.rate_limit_wait(limited, n) for n in (1, 2, 3, 10)]
@@ -944,6 +950,21 @@ class RateLimit(unittest.TestCase):
                 self.snouty.respecting_rate_limit(
                     ["runs"], lambda: limited, lambda r: r
                 )
+        # Once one command gives up, every other command stops before it runs.
+        calls = []
+        with self.assertRaises(gallery.GalleryError):
+            self.snouty.respecting_rate_limit(
+                ["runs", "list"], lambda: calls.append(1), lambda r: r
+            )
+        self.assertEqual(calls, [])
+
+    def test_a_waiting_command_stops_when_another_gives_up(self):
+        self.snouty._resume_at = time.monotonic() + 60
+        threading.Timer(0.05, self.snouty._gave_up.set).start()
+        started = time.monotonic()
+        with self.assertRaises(gallery.GalleryError):
+            self.snouty.respecting_rate_limit(["runs"], lambda: None, lambda r: r)
+        self.assertLess(time.monotonic() - started, 5)
 
 
 if __name__ == "__main__":

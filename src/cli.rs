@@ -483,6 +483,19 @@ fn parse_path_segment(value: &str, what: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// clap value parser for `--max-compute-hours`. The tenant sets the maximum,
+/// so this checks only the minimum; clap's `range(1..)` would name `u32::MAX`.
+fn parse_compute_hours(value: &str) -> Result<u32, String> {
+    match value.parse() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(hours) => Ok(hours),
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+            Err(format!("must be at most {}", u32::MAX))
+        }
+        Err(_) => Err("must be a whole number".to_owned()),
+    }
+}
+
 /// The actions of the Docker credential helper protocol.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum DockerCredentialAction {
@@ -649,15 +662,15 @@ pub struct LaunchArgs {
     )]
     pub duration: Option<HumanDuration>,
 
-    /// Compute hours for the run, setup included, at most 1000. One compute
-    /// hour is one core running for one hour. The minimum depends on
-    /// --performance-tier. The server default is 48. Requires tenant version
-    /// 67 or newer.
+    /// Compute hours for the run, setup included. One compute hour is one core
+    /// running for one hour. The minimum depends on --performance-tier, and
+    /// the tenant sets the maximum. The server default is 48. Requires tenant
+    /// version 67 or newer.
     #[arg(
         long,
-        value_parser = clap::value_parser!(u16).range(1..=1000),
+        value_parser = parse_compute_hours,
     )]
-    pub max_compute_hours: Option<u16>,
+    pub max_compute_hours: Option<u32>,
 
     #[arg(
         long,
@@ -1184,6 +1197,23 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("args should parse")
+    }
+
+    /// A budget is a whole number from 1 to `u32::MAX`, and each refusal
+    /// names its bound.
+    #[test]
+    fn parse_compute_hours_accepts_1_to_u32_max() {
+        assert_eq!(parse_compute_hours("1"), Ok(1));
+        assert_eq!(parse_compute_hours("4294967295"), Ok(u32::MAX));
+        assert_eq!(parse_compute_hours("0").unwrap_err(), "must be at least 1");
+        assert_eq!(
+            parse_compute_hours("4294967296").unwrap_err(),
+            "must be at most 4294967295"
+        );
+        assert_eq!(
+            parse_compute_hours("48.5").unwrap_err(),
+            "must be a whole number"
+        );
     }
 
     /// Each command without subcommands names its JSON shape with

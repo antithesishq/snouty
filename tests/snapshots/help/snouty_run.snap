@@ -27,10 +27,10 @@ Options:
           A duration is a whole number with an h, m or s unit, or several in
           that order, such as 90s, 5m or 1h30m; a bare number is not permitted
       --max-compute-hours <MAX_COMPUTE_HOURS>
-          Compute hours for the run, setup included, at most 1000. One compute
-          hour is one core running for one hour. The minimum depends on
-          --performance-tier. The server default is 48. Requires tenant version
-          67 or newer
+          Compute hours for the run, setup included. One compute hour is one
+          core running for one hour. The minimum depends on --performance-tier,
+          and the tenant sets the maximum. The server default is 48. Requires
+          tenant version 67 or newer
       --setup-timeout <SETUP_TIMEOUT>
           Fail the run immediately if setup takes longer than this, in whole
           minutes with a unit, such as 10m, from 1m to 30m. The default is 5m.

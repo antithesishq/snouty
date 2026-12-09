@@ -1616,14 +1616,15 @@ def launched_run_id(stdout: str) -> str | None:
 def rate_limited(launch: Result) -> bool:
     """Whether `snouty launch` failed on the Antithesis API's rate limit."""
     return not launch.ok and (
-        "rate limit" in launch.combined or '"statusCode":429' in launch.combined
+        "you exceeded the Antithesis API rate limit" in launch.combined
+        or '"statusCode":429' in launch.combined
     )
 
 
 def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun | None:
     """The gallery's run. With `reuse`, prefer a live run that the gallery
     launched; otherwise launch one. None when the API rate-limits the
-    launch: the gallery then leaves out the run stories, as `--no-run` does."""
+    launch: the gallery then leaves out the run stories and fails."""
     row = _live_gallery_run(sn) if reuse else None
     if row is not None:
         print(f"  reusing gallery run {row['run_id']}", file=sys.stderr)
@@ -1634,8 +1635,7 @@ def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun | None:
     launch = sn.run(gallery_launch_args(description))
     if rate_limited(launch):
         print(
-            "  the API rate-limited the launch; leaving out the run stories, "
-            "as --no-run does",
+            "  the API rate-limited the launch; leaving out the run stories",
             file=sys.stderr,
         )
         return None
@@ -2112,10 +2112,10 @@ def expect_message(*needles: str):
     return chk
 
 
-def caret_under(query: str, token: str):
+def caret_under(query: str, segment: str, token: str):
     """The rejection prints `query` on a line of its own, and the caret line
-    right under it points into `token`, the part of the query that is wrong."""
-    start = query.index(token)
+    right under it points into `token`, the part of `segment` that is wrong."""
+    start = query.index(segment) + segment.index(token)
     end = start + len(token) - 1
 
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
@@ -3358,7 +3358,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "reason naming the valid fields. It must be clear the query (not snouty) "
             "is the problem.",
             ["runs", "search", d.success, INVALID_QUERY, "--check"],
-            caret_under(INVALID_QUERY, INVALID_QUERY_FIELD),
+            caret_under(INVALID_QUERY, INVALID_QUERY_SEGMENT, INVALID_QUERY_FIELD),
             json_capable=False,
             expect_ok=False,
         ),
@@ -6230,6 +6230,20 @@ def main() -> int:
             # a launch to show.
             reuse = not (args.only and selected("launch"))
             run = gallery_run(sn, reuse)
+            if run is None:
+                # The gallery goes on without its run, but does not pass.
+                left_out = [
+                    slug
+                    for slug in (*launch_slugs, *ready_slugs, *final_slugs)
+                    if selected(slug) and slug != "help-runs-modules"
+                ]
+                failures.append(
+                    (
+                        "run stories",
+                        f"the API rate-limited the launch; left out {len(left_out)} "
+                        "stories: " + ", ".join(left_out),
+                    )
+                )
         if run is not None:
             if run.launch is None and selected("launch"):
                 print(

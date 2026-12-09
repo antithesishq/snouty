@@ -877,24 +877,73 @@ class GalleryStoryChecks(unittest.TestCase):
         self.assertTrue(self.check(story, "", rows=[later])[0])
         self.assertFalse(self.check(story, "", rows=[later, {"created_at": ts}])[0])
 
-    def test_rate_limited_launch_is_recognized(self):
-        stderr = (
-            "Error: you exceeded the Antithesis API rate limit\n\n"
-            'Note: {"statusCode":429}\n'
-        )
-        limited = gallery.Result(["launch"], "", stderr, 1)
-        self.assertTrue(gallery.rate_limited(limited))
-        failed = gallery.Result(["launch"], "", "Error: bad config\n", 1)
-        self.assertFalse(gallery.rate_limited(failed))
-        launched = gallery.Result(["launch"], '{"runId": "r"}', "", 0)
-        self.assertFalse(gallery.rate_limited(launched))
-
     def test_modules_help_story_without_a_run_shows_only_the_help(self):
         story = gallery.modules_help_story(None)
         self.assertEqual(story.slug, "help-runs-modules")
         self.assertEqual(story.args, [])
         self.assertEqual(story.align_tokens, ())
         self.assertIn("run-1", gallery.modules_help_story("run-1").args)
+
+
+class RateLimit(unittest.TestCase):
+    LIMITED = (
+        "Error: you exceeded the Antithesis API rate limit\n\n"
+        'Note: {"statusCode":429}\n'
+    )
+
+    def setUp(self):
+        self.snouty = gallery.Snouty(Path(sys.executable))
+        self.addCleanup(self.snouty.cleanup)
+
+    def result(self, stderr, returncode=1):
+        return gallery.Result(["runs", "list"], "", stderr, returncode)
+
+    def test_wait_reads_the_retry_after_that_snouty_prints(self):
+        stderr = (
+            self.LIMITED + "Suggestion: retry after 42s (2026-12-09T10:00:00Z) to "
+            "respect the server's rate limit\n"
+        )
+        self.assertEqual(gallery.rate_limit_wait(self.result(stderr), 1), 42.0)
+
+    def test_wait_backs_off_without_a_retry_after(self):
+        limited = self.result(self.LIMITED)
+        waits = [gallery.rate_limit_wait(limited, n) for n in (1, 2, 3, 10)]
+        backoff = gallery.RATE_LIMIT_BACKOFF
+        self.assertEqual(waits, [backoff, 2 * backoff, 4 * backoff, 600.0])
+
+    def test_wait_finds_a_message_that_the_terminal_wrapped(self):
+        wrapped = "Error: you exceeded the Antithesis API rate\nlimit\n"
+        self.assertIsNotNone(gallery.rate_limit_wait(self.result(wrapped), 1))
+
+    def test_no_wait_without_a_rate_limit(self):
+        for stderr in ("Error: bad config\n", ""):
+            with self.subTest(stderr=stderr):
+                self.assertIsNone(gallery.rate_limit_wait(self.result(stderr), 1))
+
+    def test_a_rate_limited_command_runs_again_after_the_wait(self):
+        outcomes = [self.result(self.LIMITED), self.result("", 0)]
+        calls = []
+
+        def call():
+            calls.append(time.monotonic())
+            return outcomes[len(calls) - 1]
+
+        with mock.patch.object(gallery, "RATE_LIMIT_BACKOFF", 0.05):
+            result = self.snouty.respecting_rate_limit(["runs"], call, lambda r: r)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(calls[1] - calls[0], 0.05)
+
+    def test_a_limit_that_never_lifts_stops_the_gallery(self):
+        limited = self.result(self.LIMITED)
+        with (
+            mock.patch.object(gallery, "RATE_LIMIT_BACKOFF", 0.01),
+            mock.patch.object(gallery, "RATE_LIMIT_MAX_WAIT", 0.05),
+        ):
+            with self.assertRaises(gallery.GalleryError):
+                self.snouty.respecting_rate_limit(
+                    ["runs"], lambda: limited, lambda r: r
+                )
 
 
 if __name__ == "__main__":

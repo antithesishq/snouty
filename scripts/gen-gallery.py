@@ -101,6 +101,8 @@ from typing import TypeVar
 import pexpect
 import pyte
 
+_T = TypeVar("_T")
+
 # A syntactically-valid but nonexistent run id, for clean-error stories.
 UNKNOWN_RUN = "ffffffffffffffffffffffffffffffff-54-5"
 # A run ID that only the `debug-bad-duration` story names, so that the guard
@@ -200,6 +202,31 @@ def _no_ambient_antithesis_env() -> dict[str, None]:
     return {k: None for k in os.environ if k.startswith("ANTITHESIS_")}
 
 
+# What snouty prints when the Antithesis API rate-limits a call that snouty's
+# own retries could not get through.
+RATE_LIMIT_MESSAGE = "you exceeded the Antithesis API rate limit"
+# The first wait after a rate limit that names no Retry-After. It doubles on
+# each further rate limit of the same command, up to RATE_LIMIT_MAX_BACKOFF.
+RATE_LIMIT_BACKOFF = 30.0
+RATE_LIMIT_MAX_BACKOFF = 600.0
+# The longest that one command waits out rate limits, in total, before the
+# gallery stops: a limit that never lifts means something else is wrong.
+RATE_LIMIT_MAX_WAIT = 3600.0
+
+
+def rate_limit_wait(result: Result, attempt: int) -> float | None:
+    """How many seconds to wait before re-running the command of `result`, or
+    None when the API did not rate-limit it. snouty prints the server's
+    Retry-After as `retry after 30s (<time>)`; without one, the wait backs off
+    from RATE_LIMIT_BACKOFF by `attempt`, which counts from 1."""
+    text = result.combined
+    if RATE_LIMIT_MESSAGE not in " ".join(text.split()):
+        return None
+    if m := re.search(r"retry\s+after\s+(\d+)s", text):
+        return float(m.group(1))
+    return min(RATE_LIMIT_BACKOFF * 2 ** (attempt - 1), RATE_LIMIT_MAX_BACKOFF)
+
+
 class Snouty:
     """Shells out to the snouty binary. The gallery is a black-box test of the
     CLI, so we never reach into snouty's internals — we run it and read what a
@@ -221,6 +248,10 @@ class Snouty:
         # end the long ones, such as a `runs stream` in the background.
         self._children: set[pexpect.spawn | subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
+        # While the API rate-limits the gallery, no command starts before
+        # `_resume_at` (a time.monotonic() value), in any thread.
+        self._resume_at = 0.0
+        self._rate_limit_lock = threading.Lock()
 
     def cleanup(self) -> None:
         shutil.rmtree(self._shim, ignore_errors=True)
@@ -256,6 +287,43 @@ class Snouty:
                 env[key] = value
         return env
 
+    def respecting_rate_limit(
+        self,
+        args: list[str],
+        call: Callable[[], _T],
+        result_of: Callable[[_T], Result],
+    ) -> _T:
+        """Return `call()`, re-run until the API stops rate-limiting it.
+        `result_of` reads the capture's Result. A rate limit makes every
+        thread wait before its next command, so the gallery slows down for
+        the server, instead of failing or skipping a story."""
+        waited = 0.0
+        attempt = 0
+        while True:
+            with self._rate_limit_lock:
+                delay = self._resume_at - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+                continue
+            out = call()
+            attempt += 1
+            wait = rate_limit_wait(result_of(out), attempt)
+            if wait is None:
+                return out
+            waited += wait
+            command = shlex.join(["snouty", *args])
+            if waited > RATE_LIMIT_MAX_WAIT:
+                raise GalleryError(
+                    f"the API rate-limited `{command}` for more than "
+                    f"{RATE_LIMIT_MAX_WAIT / 60:.0f} minutes"
+                )
+            print(
+                f"  rate-limited: waiting {wait:.0f}s, then re-running `{command}`",
+                file=sys.stderr,
+            )
+            with self._rate_limit_lock:
+                self._resume_at = max(self._resume_at, time.monotonic() + wait)
+
     def run(
         self,
         args: list[str],
@@ -269,7 +337,23 @@ class Snouty:
         A `pipe` run without `--json` sends stderr into the stdout pipe, so the
         lines keep the order that a log file would show. When `timeout`
         seconds elapse, the method kills snouty and returns the output that
-        arrived before."""
+        arrived before. A command that the API rate-limits runs again after
+        the wait (see `respecting_rate_limit`)."""
+        return self.respecting_rate_limit(
+            args,
+            lambda: self._run_once(args, env, stdin, pipe, timeout, cwd),
+            lambda result: result,
+        )
+
+    def _run_once(
+        self,
+        args: list[str],
+        env: dict[str, str | None] | None,
+        stdin: str | None,
+        pipe: bool,
+        timeout: float | None,
+        cwd: Path | None,
+    ) -> Result:
         if "--json" not in args and not pipe:
             screen = pyte.HistoryScreen(TTY_COLS, TTY_ROWS, history=sys.maxsize)
             # A shell pipes `stdin` to snouty, as a heredoc does, so stdin is a
@@ -1613,18 +1697,9 @@ def launched_run_id(stdout: str) -> str | None:
     return run if isinstance(run, str) and run else None
 
 
-def rate_limited(launch: Result) -> bool:
-    """Whether `snouty launch` failed on the Antithesis API's rate limit."""
-    return not launch.ok and (
-        "you exceeded the Antithesis API rate limit" in launch.combined
-        or '"statusCode":429' in launch.combined
-    )
-
-
-def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun | None:
+def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun:
     """The gallery's run. With `reuse`, prefer a live run that the gallery
-    launched; otherwise launch one. None when the API rate-limits the
-    launch: the gallery then leaves out the run stories and fails."""
+    launched; otherwise launch one."""
     row = _live_gallery_run(sn) if reuse else None
     if row is not None:
         print(f"  reusing gallery run {row['run_id']}", file=sys.stderr)
@@ -1633,12 +1708,6 @@ def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun | None:
     # The timestamp helps a person tell the gallery's runs apart in the web UI.
     description = f"{GALLERY_RUN_DESCRIPTION} {datetime.now().isoformat()}"
     launch = sn.run(gallery_launch_args(description))
-    if rate_limited(launch):
-        print(
-            "  the API rate-limited the launch; leaving out the run stories",
-            file=sys.stderr,
-        )
-        return None
     run = launched_run_id(launch.stdout)
     if not launch.ok or run is None:
         raise GalleryError(
@@ -1819,9 +1888,6 @@ def property_id_named(rows: list[dict], name: str) -> str:
     """The ID of the property whose name contains `name`, or "". A grouped
     property's name can carry a `<group>: ` prefix."""
     return next((r.get("id") or "" for r in rows if name in r.get("name", "")), "")
-
-
-_T = TypeVar("_T")
 
 
 def in_background(work: Callable[[], _T]) -> Future[_T]:
@@ -5954,8 +6020,10 @@ def run_tty_story(sn: Snouty, story: Story) -> StoryRun:
                 **(story.env or {}),
             }
         )
-        result, frames, cast = drive_tty(
-            sn.binary, story.args, env, story.dialogue or ()
+        result, frames, cast = sn.respecting_rate_limit(
+            story.args,
+            lambda: drive_tty(sn.binary, story.args, env, story.dialogue or ()),
+            lambda captured: captured[0],
         )
 
         captured: list[tuple[str, str | None]] = []
@@ -6230,21 +6298,6 @@ def main() -> int:
             # a launch to show.
             reuse = not (args.only and selected("launch"))
             run = gallery_run(sn, reuse)
-            if run is None:
-                # The gallery goes on without its run, but does not pass.
-                left_out = [
-                    slug
-                    for slug in (*launch_slugs, *ready_slugs, *final_slugs)
-                    if selected(slug) and slug != "help-runs-modules"
-                ]
-                failures.append(
-                    (
-                        "run stories",
-                        f"the API rate-limited the launch; left out {len(left_out)} "
-                        "stories: " + ", ".join(left_out),
-                    )
-                )
-        if run is not None:
             if run.launch is None and selected("launch"):
                 print(
                     "  no launch story: the gallery reused a live run", file=sys.stderr

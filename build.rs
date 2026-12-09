@@ -101,8 +101,8 @@ fn generate_api_client(out_dir: &Path) {
                 .with_attr(r#"#[derive(clap::ValueEnum)] #[value(rename_all = "snake_case")]"#),
         );
     }
-    let mut generator = progenitor::Generator::new(&settings);
-    let tokens = generator.generate_tokens(&spec).unwrap();
+    let generator = progenitor::Generator::build(&settings, &spec).unwrap();
+    let tokens = generator.generate_sdk().into_stream();
     let mut ast = syn::parse2(tokens).unwrap();
     open_string_enums(&mut ast);
     let content = prettyplease::unparse(&ast);

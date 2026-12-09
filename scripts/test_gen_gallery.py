@@ -966,6 +966,17 @@ class RateLimit(unittest.TestCase):
             self.snouty.respecting_rate_limit(["runs"], lambda: None, lambda r: r)
         self.assertLess(time.monotonic() - started, 5)
 
+    def test_the_cancel_of_an_abandoned_run_is_sent_after_giving_up(self):
+        self.snouty._gave_up.set()
+        cancelled = gallery.Result(["runs", "cancel"], "{}", "", 0)
+        with mock.patch.object(
+            self.snouty, "_run_once", return_value=cancelled
+        ) as run_once:
+            gallery.abandon_run(self.snouty, "run-1")
+        self.assertEqual(
+            run_once.call_args.args[0], ["--json", "runs", "cancel", "run-1"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

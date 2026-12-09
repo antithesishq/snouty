@@ -342,13 +342,17 @@ class Snouty:
         pipe: bool = False,
         timeout: float | None = None,
         cwd: Path | None = None,
+        wait_out_rate_limit: bool = True,
     ) -> Result:
         """Run snouty on a terminal, or on pipes for `--json` or with `pipe`.
         A `pipe` run without `--json` sends stderr into the stdout pipe, so the
         lines keep the order that a log file would show. When `timeout`
         seconds elapse, the method kills snouty and returns the output that
         arrived before. A command that the API rate-limits runs again after
-        the wait (see `respecting_rate_limit`)."""
+        the wait (see `respecting_rate_limit`), unless `wait_out_rate_limit`
+        is False: cleanup runs once, even after the gallery gave up."""
+        if not wait_out_rate_limit:
+            return self._run_once(args, env, stdin, pipe, timeout, cwd)
         return self.respecting_rate_limit(
             args,
             lambda: self._run_once(args, env, stdin, pipe, timeout, cwd),
@@ -1730,7 +1734,7 @@ def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun:
 def abandon_run(sn: Snouty, run: str) -> None:
     """Cancel `run`, which the gallery launched and can no longer use, and kill
     the snouty children that follow it."""
-    cancel = sn.run(["--json", "runs", "cancel", run])
+    cancel = sn.run(["--json", "runs", "cancel", run], wait_out_rate_limit=False)
     if cancel.ok:
         print(f"  cancelled gallery run {run}", file=sys.stderr)
     else:

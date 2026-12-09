@@ -324,9 +324,6 @@ async fn do_cmd_login(
             let kind = match &credentials {
                 PersistableCredentials::ApiKey { .. } => "API key",
                 PersistableCredentials::OAuth { .. } => "OAuth credentials",
-                PersistableCredentials::Password { .. } => {
-                    unreachable!("login never creates a username and password")
-                }
             };
             match persist(credentials) {
                 Ok(store) => Some(kind.with_tag(store)),
@@ -493,29 +490,25 @@ async fn fetch_registry(
     };
     // The next step for a rejected credential from the environment. `None`
     // for a credential that login can replace: then it is `login_again`.
-    let (authentication, env_next_step) = match new_credentials {
-        Some(credentials) => (credentials.to_unrefreshable_authentication_info(), None),
-        // Login replaces a stored username and password, so that error
-        // suggests a new login.
-        None => match AuthenticationInfo::find_ambient().map_err(|err| match err
-            .downcast_ref::<UnsupportedPassword>()
-        {
-            Some(UnsupportedPassword::Stored) => {
-                user_error(err.to_string()).suggestion(login_again)
+    let (authentication, env_next_step) = if let Some(credentials) = new_credentials {
+        (credentials.to_unrefreshable_authentication_info(), None)
+    } else {
+        let found = match AuthenticationInfo::find_ambient() {
+            // Login replaces a stored username and password, so that error
+            // suggests a new login.
+            Err(err) if matches!(err.downcast_ref(), Some(UnsupportedPassword::Stored)) => {
+                return Err(user_error(err.to_string()).suggestion(login_again));
             }
-            _ => err,
-        })? {
-            None => return Err(nothing_to_check().suggestion(login_again)),
-            Some(found) => {
-                let next_step = match found.tag() {
-                    CredentialSource::Environment { .. } => {
-                        Some(rejected_credential_next_step(&found))
-                    }
-                    CredentialSource::Stored(_) => None,
-                };
-                (found.untag(), next_step)
-            }
-        },
+            found => found?,
+        };
+        let Some(found) = found else {
+            return Err(nothing_to_check().suggestion(login_again));
+        };
+        let next_step = match found.tag() {
+            CredentialSource::Environment { .. } => Some(rejected_credential_next_step(&found)),
+            CredentialSource::Stored(_) => None,
+        };
+        (found.untag(), next_step)
     };
     // A cached answer would not check the credential.
     let api = AntithesisApi::build_at(

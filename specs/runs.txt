@@ -82,7 +82,7 @@ isolate-home stored_password
 substitute ~/.config/snouty/credentials.toml
 ! snouty runs
 stderr 'snouty no longer accepts the stored username and password'
-stderr -literal 'Suggestion: create an API key, then run `snouty login` to replace the username and password'
+stderr -literal 'Suggestion: run `snouty login` to replace it with an API key'
 
 # On success, the command fetches all pages via next_cursor and prints a table
 # with relative timestamps and short status words.

@@ -525,12 +525,21 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
         Err(ref err) if let Some(password) = err.downcast_ref::<UnsupportedPassword>() => {
             // Variables that hide a stored credential need only an unset: the
             // user already ran `snouty login` (issue #292).
-            let hidden = matches!(password, UnsupportedPassword::Environment)
-                .then(AuthenticationInfo::stored_behind_environment)
-                .flatten();
+            let hidden = match password {
+                // A stored credential that cannot be read or cannot work is
+                // nothing to fall back on.
+                UnsupportedPassword::Environment => AuthenticationInfo::stored()
+                    .ok()
+                    .flatten()
+                    .filter(|stored| !stored.value().has_blank_api_key()),
+                UnsupportedPassword::Stored => None,
+            };
             let next_step = match hidden {
-                Some(hidden) => unset_to_use(&[USERNAME_VAR_NAME, PASSWORD_VAR_NAME], &hidden),
-                None => password.suggestion().to_owned(),
+                Some(hidden) => unset_to_use(
+                    &[USERNAME_VAR_NAME, PASSWORD_VAR_NAME],
+                    &hidden.map_tag(CredentialSource::Stored),
+                ),
+                None => password.suggestion(),
             };
             checks.push(
                 Check::fail(CheckId::Credentials { kind: None }, err.to_string())

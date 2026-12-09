@@ -3,6 +3,8 @@
 
 use color_eyre::{Section, eyre::Report};
 
+use super::{REPLACE_STORED_CREDENTIAL, in_github_actions, no_credentials_suggestion};
+
 pub(crate) const USERNAME_VAR_NAME: &str = "ANTITHESIS_USERNAME";
 pub(crate) const PASSWORD_VAR_NAME: &str = "ANTITHESIS_PASSWORD";
 
@@ -24,15 +26,13 @@ impl UnsupportedPassword {
             .suggestion(suggestion)
     }
 
-    pub(crate) fn suggestion(&self) -> &'static str {
+    pub(crate) fn suggestion(&self) -> String {
         match self {
-            Self::Environment => {
-                "`unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD`, then run `snouty login` or set \
-                 ANTITHESIS_API_KEY"
-            }
-            Self::Stored => {
-                "create an API key, then run `snouty login` to replace the username and password"
-            }
+            Self::Environment => format!(
+                "`unset {USERNAME_VAR_NAME} {PASSWORD_VAR_NAME}`, then {}",
+                no_credentials_suggestion(in_github_actions())
+            ),
+            Self::Stored => REPLACE_STORED_CREDENTIAL.to_owned(),
         }
     }
 }

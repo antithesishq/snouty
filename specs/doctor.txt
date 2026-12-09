@@ -288,7 +288,7 @@ env ANTITHESIS_API_KEY=
 env ANTITHESIS_TENANT=testtenant
 ! snouty doctor
 stderr '^  ✗ snouty no longer accepts the stored username and password$'
-stderr -literal 'NOTE: create an API key, then run `snouty login` to replace the username and password'
+stderr -literal 'NOTE: run `snouty login` to replace it with an API key'
 ! stderr 'unset ANTITHESIS'
 ! snouty doctor --json
 stdout '"id": "credentials",\s*"status": "error"'

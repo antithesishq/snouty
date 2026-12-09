@@ -2834,9 +2834,7 @@ def _doctor_env(
 
     return {
         "ANTITHESIS_API_KEY": want("ANTITHESIS_API_KEY", api_key, _FAKE_API_KEY_A),
-        # snouty refuses these, so an operator's leftover values must not leak in.
-        "ANTITHESIS_USERNAME": None,
-        "ANTITHESIS_PASSWORD": None,
+        **_reachable_doctor_env(),
         "ANTITHESIS_TENANT": want("ANTITHESIS_TENANT", tenant, "demo-tenant"),
         "ANTITHESIS_REGISTRY": want(
             "ANTITHESIS_REGISTRY", registry, "registry.example.com/acme/demo"

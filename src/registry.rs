@@ -157,8 +157,7 @@ fn pushes_to_tenant(settings: &Settings, tenant: &str) -> bool {
 
 /// The settings and the credential for the registry of `tenant`, or `None`
 /// when the settings push to another registry. `settings_path` is the
-/// `--settings` flag. The credential is the one that every command finds,
-/// unchecked.
+/// `--settings` flag. The credential is the one that every command finds.
 ///
 /// The search makes no network call.
 pub fn select_settings(

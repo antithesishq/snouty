@@ -222,29 +222,6 @@ impl AuthenticationInfo {
         Ok(found)
     }
 
-    /// The first stored credential that every command would use if the
-    /// environment held none. It skips a blank API key and a place that cannot
-    /// be read, so only a report may use the result. A stored username and
-    /// password stops the search with `None`: every command meets it first.
-    pub(crate) fn stored_behind_environment() -> Option<SourcedCredential> {
-        for store in [
-            Some(CredentialStore::Keychain),
-            CredentialStore::credentials_file(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            match store.resolve() {
-                Ok(Some(stored)) if !stored.value().has_blank_api_key() => {
-                    return Some(stored.map_tag(CredentialSource::Stored));
-                }
-                Err(err) if err.downcast_ref::<UnsupportedPassword>().is_some() => return None,
-                _ => {}
-            }
-        }
-        None
-    }
-
     /// Whether this is a blank API key (see [`is_blank_api_key`]).
     pub(crate) fn has_blank_api_key(&self) -> bool {
         matches!(self, Self::ApiKey { api_key } if is_blank_api_key(api_key))

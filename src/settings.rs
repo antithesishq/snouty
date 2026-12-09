@@ -106,35 +106,6 @@ pub struct Settings {
     files: Vec<KnownPath>,
 }
 
-impl Settings {
-    /// Resolve settings from the environment, the settings file that the
-    /// user names, and the global `settings.toml`.
-    ///
-    /// The user names a settings file with the `--settings` flag
-    /// (`settings_path`), else with `SNOUTY_SETTINGS_PATH`. That file must
-    /// exist. A settings file that exists but cannot be read or parsed is an
-    /// error.
-    pub fn resolve(settings_path: Option<PathBuf>) -> Result<Self> {
-        // In earlier releases ANTITHESIS_PROFILE selected another tenant.
-        // Fail, so that it does not silently run against this one.
-        if env::var("ANTITHESIS_PROFILE")?.is_some() {
-            return Err(user_error(
-                "snouty no longer has settings profiles; unset ANTITHESIS_PROFILE",
-            )
-            .suggestion(
-                "to keep the settings of a profile, copy its keys to the top level of a settings file, and name that file with --settings",
-            ));
-        }
-        // An empty `SNOUTY_SETTINGS_PATH` is unset; it would otherwise name
-        // an empty path that must, and cannot, exist.
-        let settings_path = match settings_path {
-            Some(path) => Some(path),
-            None => env::var(SNOUTY_SETTINGS_PATH_VAR_NAME)?.map(PathBuf::from),
-        };
-        SettingsSources::from_ambient(settings_path.as_deref())?.resolve()
-    }
-}
-
 /// Where a setting's value comes from: the place to change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingSource {
@@ -274,6 +245,33 @@ impl SettingsSources {
 }
 
 impl Settings {
+    /// Resolve settings from the environment, the settings file that the
+    /// user names, and the global `settings.toml`.
+    ///
+    /// The user names a settings file with the `--settings` flag
+    /// (`settings_path`), else with `SNOUTY_SETTINGS_PATH`. That file must
+    /// exist. A settings file that exists but cannot be read or parsed is an
+    /// error.
+    pub fn resolve(settings_path: Option<PathBuf>) -> Result<Self> {
+        // In earlier releases ANTITHESIS_PROFILE selected another tenant.
+        // Fail, so that it does not silently run against this one.
+        if env::var("ANTITHESIS_PROFILE")?.is_some() {
+            return Err(user_error(
+                "snouty no longer has settings profiles; unset ANTITHESIS_PROFILE",
+            )
+            .suggestion(
+                "to keep the settings of a profile, copy its keys to the top level of a settings file, and name that file with --settings",
+            ));
+        }
+        // An empty `SNOUTY_SETTINGS_PATH` is unset; it would otherwise name
+        // an empty path that must, and cannot, exist.
+        let settings_path = match settings_path {
+            Some(path) => Some(path),
+            None => env::var(SNOUTY_SETTINGS_PATH_VAR_NAME)?.map(PathBuf::from),
+        };
+        SettingsSources::from_ambient(settings_path.as_deref())?.resolve()
+    }
+
     /// The resolved tenant, or `None` if unset.
     pub fn tenant(&self) -> Option<&Tenant> {
         self.tenant.as_ref().map(Tagged::value)

@@ -20,6 +20,10 @@ pub(crate) enum PasswordPolicy {
     WarnDeprecated,
 }
 
+/// The step that replaces a stored credential that cannot work.
+pub(crate) const REPLACE_STORED_CREDENTIAL: &str =
+    "run `snouty login` to replace it with an API key";
+
 /// The one step away from a username and password from `source`. Doctor,
 /// the rejection and the warning all give it, so their advice cannot drift
 /// apart.
@@ -31,9 +35,7 @@ pub(crate) fn basic_auth_next_step(source: &CredentialSource) -> String {
             "run `snouty login` to store an API key, then `unset {}`",
             variables.join(" ")
         ),
-        CredentialSource::Stored(_) => {
-            "run `snouty login` to replace it with an API key".to_owned()
-        }
+        CredentialSource::Stored(_) => REPLACE_STORED_CREDENTIAL.to_owned(),
     }
 }
 

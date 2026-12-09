@@ -19,7 +19,6 @@ use crate::auth::{AuthenticationInfo, RefreshableOAuthToken, RenewalError};
 use crate::error::user_error;
 use crate::render::sanitize;
 use crate::settings::{Settings, Tenant};
-use crate::tag::Tagged;
 
 pub const USERNAME: &str = "snouty-token";
 
@@ -113,7 +112,10 @@ impl FromStr for Registry {
 
 /// False when the tenant is not set.
 pub fn is_tenant_registry(settings: &Settings, registry: &Registry) -> bool {
-    tenant_registry_of(settings.tenant(), Some(registry)).is_some()
+    settings
+        .tenant()
+        .zip(registry.antithesis_tenant())
+        .is_some_and(|(tenant, own)| own.eq_ignore_ascii_case(tenant))
 }
 
 /// The registry that `snouty launch` pushes to: the `registry` setting, or
@@ -139,23 +141,18 @@ pub async fn launch_registry(settings: &Settings, api: &AntithesisApi) -> Result
         })
 }
 
-/// `registry`, when it is the registry of `tenant`.
-fn tenant_registry_of<'a>(
-    tenant: Option<&Tenant>,
-    registry: Option<&'a Registry>,
-) -> Option<&'a Registry> {
-    let registry = registry?;
-    registry
-        .antithesis_tenant()?
-        .eq_ignore_ascii_case(tenant?)
-        .then_some(registry)
-}
-
 /// Whether the tenant registry of `settings` is the registry of `tenant`.
 fn pushes_to_tenant(settings: &Settings, tenant: &str) -> bool {
-    tenant_registry_of(settings.tenant(), settings.registry().map(Tagged::value))
-        .and_then(Registry::antithesis_tenant)
-        .is_some_and(|own| *own == *tenant)
+    let Some(own) = settings
+        .registry()
+        .and_then(|registry| registry.value().antithesis_tenant())
+    else {
+        return false;
+    };
+    *own == *tenant
+        && settings
+            .tenant()
+            .is_some_and(|set| own.eq_ignore_ascii_case(set))
 }
 
 /// The settings and the credential for the registry of `tenant`, or `None`

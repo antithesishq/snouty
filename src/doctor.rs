@@ -363,10 +363,8 @@ fn authn_checks(sources: &[SourcedCredential], github_actions: bool) -> Vec<Chec
                 // `BlankApiKey`, which `collect_checks` reports.
                 CredentialSource::Environment { .. } => enrich_with_source(check, credentials)
                     .note(Level::Note, crate::auth::BlankApiKey::SUGGESTION),
-                CredentialSource::Stored(_) => enrich_with_source(check, credentials).note(
-                    Level::Note,
-                    "run `snouty login` to replace it with an API key",
-                ),
+                CredentialSource::Stored(_) => enrich_with_source(check, credentials)
+                    .note(Level::Note, crate::auth::REPLACE_STORED_CREDENTIAL),
             }
         }
         AuthenticationInfo::ApiKey { .. } => {

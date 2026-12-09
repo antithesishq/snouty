@@ -357,13 +357,12 @@ async fn do_cmd_login(
         stored.as_ref(),
     );
     if let Some(CustomRegistry::Kept { reported }) = custom {
-        let tenant = tenant_to_use.to_string();
         let reported_text = reported.to_string();
         let command = shlex::try_join([
             "snouty",
             "login",
             "--tenant",
-            &tenant,
+            &tenant_to_use,
             "--registry",
             &reported_text,
         ])

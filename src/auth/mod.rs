@@ -31,7 +31,8 @@ pub(crate) use oidc::{OIDC_REJECTED_NEXT_STEP, OidcFetchError};
 use oidc::{OIDC_TOKEN_VAR_NAME, OIDC_URL_VAR_NAME};
 use password::apply_password_policy;
 pub(crate) use password::{
-    PASSWORD_VAR_NAME, PasswordPolicy, USERNAME_VAR_NAME, basic_auth_next_step,
+    PASSWORD_VAR_NAME, PasswordPolicy, REPLACE_STORED_CREDENTIAL, USERNAME_VAR_NAME,
+    basic_auth_next_step,
 };
 pub use store::initialize_credential_store;
 pub(crate) use store::{
@@ -162,22 +163,18 @@ impl CredentialLookup {
     fn resolve(self) -> Result<Option<SourcedCredential>> {
         match self {
             Self::Environment => AuthenticationInfo::try_from_env(),
-            Self::Keychain | Self::CredentialsFile => Ok(self
-                .resolve_stored()?
-                .map(|found| found.map_tag(CredentialSource::Stored))),
+            Self::Keychain => stored_in(Some(CredentialStore::Keychain)),
+            Self::CredentialsFile => stored_in(CredentialStore::credentials_file()),
             Self::GithubActionsOidc => AuthenticationInfo::try_from_github_actions_environment(),
         }
     }
+}
 
-    /// The credential in the store that this place names, if it is one.
-    fn resolve_stored(self) -> Result<Option<Tagged<AuthenticationInfo, CredentialStore>>> {
-        let store = match self {
-            Self::Keychain => Some(CredentialStore::Keychain),
-            Self::CredentialsFile => CredentialStore::credentials_file(),
-            Self::Environment | Self::GithubActionsOidc => None,
-        };
-        store.map_or(Ok(None), CredentialStore::resolve)
-    }
+/// The credential in `store`, if there is a store and it holds one.
+fn stored_in(store: Option<CredentialStore>) -> Result<Option<SourcedCredential>> {
+    Ok(store
+        .map_or(Ok(None), CredentialStore::resolve)?
+        .map(|found| found.map_tag(CredentialSource::Stored)))
 }
 
 impl AuthenticationInfo {
@@ -256,11 +253,14 @@ impl AuthenticationInfo {
     /// The [`PasswordPolicy`] gate does not run, so only a caller that never
     /// authenticates with the result may call it.
     pub(crate) fn stored() -> Result<Option<Tagged<Self, CredentialStore>>> {
-        for lookup in [
-            CredentialLookup::Keychain,
-            CredentialLookup::CredentialsFile,
-        ] {
-            if let Some(found) = lookup.resolve_stored()? {
+        for store in [
+            Some(CredentialStore::Keychain),
+            CredentialStore::credentials_file(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(found) = store.resolve()? {
                 return Ok(Some(found));
             }
         }

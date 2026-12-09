@@ -163,14 +163,12 @@ impl CredentialStore {
     fn lock_path(&self) -> Option<PathBuf> {
         // The keychain entry's name keeps the lock names of earlier releases,
         // so that an older snouty process and this one share a lock.
-        let scope = KEYCHAIN_ENTRY_NAME;
         match self {
-            Self::CredentialsFile { path } => Some(
-                path.parent()?
-                    .join("locks")
-                    .join(format!("{}.{scope}.refresh.lock", path_lock_token(path))),
-            ),
-            Self::Keychain => Some(lock_dir()?.join(format!("{scope}.refresh.lock"))),
+            Self::CredentialsFile { path } => Some(path.parent()?.join("locks").join(format!(
+                "{}.{KEYCHAIN_ENTRY_NAME}.refresh.lock",
+                path_lock_token(path)
+            ))),
+            Self::Keychain => Some(lock_dir()?.join(format!("{KEYCHAIN_ENTRY_NAME}.refresh.lock"))),
         }
     }
 }

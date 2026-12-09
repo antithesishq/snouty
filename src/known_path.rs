@@ -24,16 +24,6 @@ pub enum KnownPathKind {
     Credentials,
 }
 
-impl KnownPathKind {
-    /// What a message calls a file of this type.
-    fn noun(self) -> &'static str {
-        match self {
-            Self::Project | Self::Global => "settings file",
-            Self::Credentials => "credentials file",
-        }
-    }
-}
-
 impl fmt::Display for KnownPathKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -73,8 +63,7 @@ impl KnownPath {
         match read_to_string_if_file_exists(&self.path)? {
             Some(text) => Ok(Some(KnownFile { path: self, text })),
             None if required => Err(user_error(format!(
-                "the {} {} was not found",
-                self.kind.noun(),
+                "the settings file {} was not found",
                 self.path.display()
             ))),
             None => Ok(None),
@@ -110,8 +99,7 @@ impl KnownFile {
         match self.text.parse::<Table>() {
             Ok(table) => Ok(LoadedFile { path, table }),
             Err(err) => Err(user_error(format!(
-                "{} {} is not valid TOML: {}",
-                path.kind.noun(),
+                "settings file {} is not valid TOML: {}",
                 path.display(),
                 format!("{err:#}").trim_end()
             ))

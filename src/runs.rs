@@ -15,7 +15,8 @@ use log::debug;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use chrono::{DateTime, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Unit, ZonedDateTime};
 
 use crate::api::{
     AntithesisApi, Event, EventProperty, ExecOutput, ExecRequest, MIN_STREAM_RELEASE, Moment,
@@ -28,8 +29,8 @@ use crate::event_render::{EventStreamRenderer, normalize_terminal_text, strip_an
 use crate::event_set_dsl;
 use crate::ndjson::JsonStream;
 use crate::render::{
-    CodeSpans, OutputOptions, indent_lines, render_kv, sanitize, sanitize_multiline, shell_command,
-    wrap_if_tty, wrap_text,
+    CodeSpans, OutputOptions, count, indent_lines, render_kv, sanitize, sanitize_multiline,
+    shell_command, wrap_if_tty, wrap_text,
 };
 use crate::settings::Settings;
 use crate::stdio;
@@ -44,30 +45,6 @@ mod run_stream;
 use event_search::EventOutput;
 use ready::{Needs, RetryDecision, RetryPolicy};
 
-/// The note a limited command prints to stderr under its output. The command
-/// asks the server for at most `limit` rows and cannot tell whether more
-/// match, so the note names the limit instead of a truncation.
-///
-/// It only applies when the server filled the limit. Fewer rows than asked for
-/// means the result set is exhausted, and the note would send the user back for
-/// rows that do not exist, so `shown` below `limit` prints nothing. Callers
-/// print it in text mode only. `blank_line_before` sets the note apart from
-/// output whose blocks are separated by blank lines.
-fn limit_note(shown: usize, limit: NonZeroU64, noun: &str, blank_line_before: bool) {
-    if (shown as u64) < limit.get() {
-        return;
-    }
-    if blank_line_before {
-        eprintln!();
-    }
-    eprintln!(
-        "{}",
-        wrap_if_tty(&format!(
-            "Showing up to {limit} {noun}. Additional {noun} may be available."
-        ))
-    );
-}
-
 /// Print a rendered event stream, then the text-mode commentary under it.
 /// Rows go out one at a time, because the search backend holds the connection
 /// open on an in-progress run and a row that sits in a buffer waiting for EOF
@@ -75,10 +52,10 @@ fn limit_note(shown: usize, limit: NonZeroU64, noun: &str, blank_line_before: bo
 ///
 /// Commentary goes to stderr and only in text mode: under `--json` the rows
 /// are the whole answer. An empty stream gets `empty_message`. A stream that
-/// filled its `limit` gets the limit note, and any other stream gets an end
-/// marker, so a quiet stream doesn't read as one cut short. Either one is set
-/// apart by a blank line because the text rendering separates its moment
-/// blocks with blank lines.
+/// filled its `limit` gets a note that the events were randomly sampled, and
+/// any other stream gets an end marker, so a quiet stream doesn't read as one
+/// cut short. Either one is set apart by a blank line because the text
+/// rendering separates its moment blocks with blank lines.
 async fn print_event_lines(
     mut lines: BoxStream<'_, Result<String>>,
     output: EventOutput,
@@ -100,10 +77,14 @@ async fn print_event_lines(
         eprintln!("{empty_message}");
         return Ok(());
     }
-    // A filled limit means more rows may exist, so the limit note replaces
-    // the end marker.
     match limit {
-        Some(limit) if seen as u64 >= limit.get() => limit_note(seen, limit, "results", true),
+        Some(limit) if seen as u64 >= limit.get() => eprintln!(
+            "\n{}",
+            wrap_if_tty(&format!(
+                "showing {}; raise the limit for more",
+                count(limit.get(), "randomly sampled event")
+            ))
+        ),
         _ => eprintln!("\n— end of stream"),
     }
     Ok(())
@@ -366,7 +347,20 @@ async fn cmd_runs_list(
         let width = terminal_width();
         outln!("{}", render_runs_table(&runs, width))?;
     }
-    limit_note(runs.len(), args.limit, "results", args.detail);
+    // Fewer runs than the limit means there are no more, so only a filled
+    // limit gets the note. `--detail` separates its blocks with blank lines.
+    if runs.len() as u64 >= args.limit.get() {
+        if args.detail {
+            eprintln!();
+        }
+        eprintln!(
+            "{}",
+            wrap_if_tty(&format!(
+                "Showing up to {} results. Additional results may be available.",
+                args.limit
+            ))
+        );
+    }
     Ok(())
 }
 
@@ -384,19 +378,27 @@ fn terminal_width() -> usize {
 }
 
 /// Compact relative age for the runs table ("21h ago", "2d ago"), trading
-/// prose ("21 hours ago") for column width. Rough by design: largest whole
-/// unit only. Future timestamps (clock skew) clamp to "0s ago".
-fn relative_time(then: DateTime<Utc>) -> String {
-    let secs = (Utc::now() - then).num_seconds().max(0);
-    let (value, unit) = match secs {
-        s if s < 60 => (s, "s"),
-        s if s < 3600 => (s / 60, "m"),
-        s if s < 86_400 => (s / 3600, "h"),
-        s if s < 7 * 86_400 => (s / 86_400, "d"),
-        s if s < 30 * 86_400 => (s / (7 * 86_400), "w"),
-        s if s < 365 * 86_400 => (s / (30 * 86_400), "mo"),
-        s => (s / (365 * 86_400), "y"),
-    };
+/// prose ("21 hours ago") for column width. Shows only the largest whole
+/// unit of the calendar age in the time zone of `now`; under a month, seven
+/// or more days show as weeks. A future time (clock skew) shows as `0s ago`.
+fn relative_time(then: Timestamp, now: &ZonedDateTime) -> String {
+    let age = then
+        .to_zoned_datetime(now.time_zone().clone())
+        .until((Unit::Year, now))
+        .expect("the age of a timestamp fits in a span");
+    let days = i64::from(age.get_days());
+    let (value, unit) = [
+        (i64::from(age.get_years()), "y"),
+        (i64::from(age.get_months()), "mo"),
+        (days / 7, "w"),
+        (days, "d"),
+        (i64::from(age.get_hours()), "h"),
+        (age.get_minutes(), "m"),
+        (age.get_seconds(), "s"),
+    ]
+    .into_iter()
+    .find(|&(value, _)| value > 0)
+    .unwrap_or((0, "s"));
     format!("{value}{unit} ago")
 }
 
@@ -410,10 +412,10 @@ fn format_minutes(raw: &str) -> String {
 }
 
 /// Wall-clock time the run was (or has been) active, rendered through
-/// [`HumanDuration`] in `h`/`m`/`s` units. A still-running run counts up to `end` (`Utc::now()` at the call
+/// [`HumanDuration`] in `h`/`m`/`s` units. A still-running run counts up to `end` (`Timestamp::now()` at the call
 /// site). Returns `None` on clock skew (a negative span).
-fn elapsed_duration(started: DateTime<Utc>, end: DateTime<Utc>) -> Option<HumanDuration> {
-    let secs = (end - started).num_seconds();
+fn elapsed_duration(started: Timestamp, end: Timestamp) -> Option<HumanDuration> {
+    let secs = (end - started).as_secs();
     (secs >= 0).then(|| HumanDuration::from_seconds(secs as u64))
 }
 
@@ -491,7 +493,8 @@ async fn cmd_runs_wait(
             eprintln!("run {run_id} is {label}");
             last_status = Some(label);
         }
-        if !warned_over_schedule && let Some(warning) = over_schedule_warning(run, Utc::now()) {
+        if !warned_over_schedule && let Some(warning) = over_schedule_warning(run, Timestamp::now())
+        {
             eprintln!("warning: {warning}");
             warned_over_schedule = true;
         }
@@ -617,7 +620,7 @@ async fn fetch_run_after(
 /// duration (`antithesis.duration`); the wall clock also spans provisioning,
 /// setup, and teardown, so some overshoot is normal. Runs that haven't started
 /// or record no usable scheduled duration never warn.
-fn over_schedule_warning(run: &RunDetail, now: DateTime<Utc>) -> Option<String> {
+fn over_schedule_warning(run: &RunDetail, now: Timestamp) -> Option<String> {
     let scheduled = run.requested_duration()?.parse::<HumanDuration>().ok()?;
     let elapsed = elapsed_duration(run.started_at?, run.completed_at.unwrap_or(now))?;
     // A zero schedule would flag every run that has run at all.
@@ -1442,7 +1445,8 @@ fn print_run_detail(run: &RunDetail) -> Result<()> {
         rows.push(("Setup Timeout", format_minutes(raw)));
     }
     if let Some(started) = run.started_at
-        && let Some(elapsed) = elapsed_duration(started, run.completed_at.unwrap_or_else(Utc::now))
+        && let Some(elapsed) =
+            elapsed_duration(started, run.completed_at.unwrap_or_else(Timestamp::now))
     {
         rows.push(("Elapsed", elapsed.to_string()));
     }
@@ -2758,6 +2762,7 @@ fn merge_fault_windows(
 }
 
 fn render_runs_table(runs: &[RunSummary], width: usize) -> String {
+    let now = Timestamp::now().to_zoned_datetime(TimeZone::system());
     let rows: Vec<Vec<String>> = runs
         .iter()
         .map(|run| {
@@ -2780,7 +2785,7 @@ fn render_runs_table(runs: &[RunSummary], width: usize) -> String {
             vec![
                 sanitize(&run.run_id),
                 run.status.to_string(),
-                relative_time(run.created_at),
+                relative_time(run.created_at, &now),
                 match run.launcher.as_str() {
                     "" => "-".to_string(),
                     launcher => sanitize(launcher),
@@ -2807,6 +2812,7 @@ mod tests {
     use super::*;
     use crate::testutils::fake_secrets::{FAKE_API_KEY_A, FAKE_PASSWORD};
     use hegel::generators;
+    use jiff::SignedDuration;
 
     #[test]
     fn run_page_url_encodes_query_characters() {
@@ -4922,17 +4928,53 @@ mod tests {
 
     #[test]
     fn relative_time_is_compact() {
-        let now = Utc::now();
-        assert_eq!(relative_time(now - chrono::Duration::seconds(5)), "5s ago");
-        assert_eq!(relative_time(now - chrono::Duration::minutes(3)), "3m ago");
-        assert_eq!(relative_time(now - chrono::Duration::hours(21)), "21h ago");
-        assert_eq!(relative_time(now - chrono::Duration::days(2)), "2d ago");
-        assert_eq!(relative_time(now - chrono::Duration::days(8)), "1w ago");
-        assert_eq!(relative_time(now - chrono::Duration::days(45)), "1mo ago");
-        assert_eq!(relative_time(now - chrono::Duration::days(400)), "1y ago");
-        // Clock skew: a slightly-future timestamp clamps instead of rendering
-        // a negative age.
-        assert_eq!(relative_time(now + chrono::Duration::hours(1)), "0s ago");
+        let now = "2026-03-01T12:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC);
+        let ago = |then: &str| relative_time(then.parse().unwrap(), &now);
+        assert_eq!(ago("2026-03-01T11:59:55Z"), "5s ago");
+        assert_eq!(ago("2026-03-01T11:57:00Z"), "3m ago");
+        assert_eq!(ago("2026-02-28T15:00:00Z"), "21h ago");
+        assert_eq!(ago("2026-02-27T12:00:00Z"), "2d ago");
+        assert_eq!(ago("2026-02-21T12:00:00Z"), "1w ago");
+        // Clock skew: a slightly-future timestamp shows no age.
+        assert_eq!(ago("2026-03-01T13:00:00Z"), "0s ago");
+    }
+
+    /// Months and years are calendar months and years.
+    #[test]
+    fn relative_time_counts_calendar_months_and_years() {
+        let now = "2026-03-01T12:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC);
+        let ago = |then: &str| relative_time(then.parse().unwrap(), &now);
+        // 29 days, but one calendar month.
+        assert_eq!(ago("2026-01-31T12:00:00Z"), "1mo ago");
+        assert_eq!(ago("2026-02-01T12:00:00Z"), "1mo ago");
+        assert_eq!(ago("2026-02-01T12:00:01Z"), "3w ago");
+        // 364 days back is 11 months, and 365 is a calendar year.
+        assert_eq!(ago("2025-03-02T12:00:00Z"), "11mo ago");
+        assert_eq!(ago("2025-03-01T12:00:00Z"), "1y ago");
+        assert_eq!(ago("2024-03-01T12:00:00Z"), "2y ago");
+    }
+
+    /// A day is a calendar day in the zone of `now`, so the day of a clock
+    /// change counts as one day. The zone is a POSIX rule, because the Nix
+    /// build has no time zone database.
+    #[test]
+    fn relative_time_counts_local_calendar_days() {
+        let new_york = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let now = "2026-03-09T12:00:00-04:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(new_york);
+        // The clocks went forward on 2026-03-08, so 47 hours make 2 days.
+        assert_eq!(
+            relative_time("2026-03-07T12:00:00-05:00".parse().unwrap(), &now),
+            "2d ago"
+        );
     }
 
     #[test]
@@ -4946,8 +4988,8 @@ mod tests {
 
     #[test]
     fn elapsed_is_wall_clock_with_second_precision() {
-        let started: DateTime<Utc> = "2025-03-20T02:01:12Z".parse().unwrap();
-        let end: DateTime<Utc> = "2025-03-20T02:31:45Z".parse().unwrap();
+        let started: Timestamp = "2025-03-20T02:01:12Z".parse().unwrap();
+        let end: Timestamp = "2025-03-20T02:31:45Z".parse().unwrap();
         assert_eq!(
             elapsed_duration(started, end).unwrap().to_string(),
             "30m33s"
@@ -6341,8 +6383,8 @@ mod tests {
             .unwrap()
         }
 
-        fn minutes_after_start(minutes: i64) -> DateTime<Utc> {
-            STARTED_AT.parse::<DateTime<Utc>>().unwrap() + chrono::Duration::minutes(minutes)
+        fn minutes_after_start(minutes: i64) -> Timestamp {
+            STARTED_AT.parse::<Timestamp>().unwrap() + SignedDuration::from_mins(minutes)
         }
 
         #[test]

@@ -2031,10 +2031,10 @@ def rows_at_most_with_run_cells(limit: int):
     return chk
 
 
-def rows_at_most_with_limit_note(limit: int):
-    """`rows_at_most`, plus the note that names the limit.
+def rows_at_most_with_sample_note(limit: int):
+    """`rows_at_most`, plus the note that the events were randomly sampled.
 
-    The note claims more results may exist, so it belongs only when the server
+    The note implies more events match, so it belongs only when the server
     filled the limit, and it replaces the end-of-stream marker. Fewer rows than
     asked for means the result set is exhausted: the marker appears and the
     note must be absent.
@@ -2042,7 +2042,11 @@ def rows_at_most_with_limit_note(limit: int):
 
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         n = len(sr.rows or [])
-        noted = f"Showing up to {limit} results." in sr.result.combined
+        noun = "event" if limit == 1 else "events"
+        noted = (
+            f"showing {limit} randomly sampled {noun}; raise the limit for more"
+            in sr.result.combined
+        )
         ended = END_OF_STREAM in sr.result.combined
         filled = n == limit
         ok = 1 <= n <= limit and noted == filled and ended != filled
@@ -3289,7 +3293,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "A `moment INPUT_HASH` divider groups `VTIME [source] payload` lines. Its "
             "hash is sufficient for `runs logs` to stream to the end of its branch. "
             "When more events match than the default limit of "
-            "50, a stderr note says the output stopped at the limit.",
+            "50, a stderr note says the events were randomly sampled.",
             ["runs", "events", d.success, "--match", kw],
             event_keyword_present(kw),
         ),
@@ -3301,7 +3305,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "server-side.",
             f"At least one row, and every row's raw JSON contains both '{kw}' and '{kw2}'. "
             "When more events match than the default limit of 50, a stderr note says "
-            "the output stopped at the limit.",
+            "the events were randomly sampled.",
             ["runs", "events", d.success, "--match", kw, "--match", kw2],
             event_multi_match(kw, kw2),
         ),
@@ -3336,18 +3340,18 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             f"At least one matching event line, keyword '{kw}' visible. A `moment INPUT_HASH` "
             "divider groups `VTIME [source] payload` lines. Its hash is sufficient for "
             "`runs logs` to stream to the end of its branch. When more "
-            "events match than the default limit of 50, a stderr note says the output "
-            "stopped at the limit.",
+            "events match than the default limit of 50, a stderr note says the events "
+            "were randomly sampled.",
             ["runs", "search", d.success, f'contains({{output_text: "{kw}"}})'],
             event_keyword_present(kw),
         ),
         Story(
             "runs-search-limit",
             "Cap a DSL query at -n 3",
-            "I want only the first few matches, not the whole stream — and I want to "
-            "know whether the first few are all of them.",
+            "I want only a few matches, not the whole stream — and I want to "
+            "know whether those are all of them.",
             "At most 3 event lines, then the command exits promptly. With 3 lines, a "
-            "stderr note names the limit and says more results may be available; with "
+            "stderr note says the events were randomly sampled; with "
             "fewer, the end-of-stream marker follows instead.",
             [
                 "runs",
@@ -3357,7 +3361,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
                 "-n",
                 "3",
             ],
-            rows_at_most_with_limit_note(3),
+            rows_at_most_with_sample_note(3),
         ),
         Story(
             "runs-search-no-results",
@@ -3806,32 +3810,11 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "settings files, before I run a command against my tenant.",
             "settings show prints one aligned row per setting, with `not set` (or the default) "
             "for a setting that is not configured, and a size with its unit, then a TYPE/PATH "
-            "table of the files it read: project settings, global settings, then the "
-            "credentials file and the trust file when they exist.",
+            "table of the files it read: the named settings file, global settings, then the "
+            "credentials file when it exists.",
             ["settings", "show"],
             settings_show_check,
             json_capable=False,
-        ),
-        Story(
-            "settings-untrusted",
-            "A cloned repository ships a settings file",
-            "I cloned a repository that contains a .snouty.toml, and I ran snouty in it for "
-            "the first time.",
-            "snouty stops before it reads the file, names the file, and tells me how to trust it, "
-            "deny it, or skip the check in CI.",
-            ["settings", "show"],
-            fails_with(
-                "is not trusted",
-                "snouty settings trust",
-                "snouty settings deny",
-                "SNOUTY_SETTINGS_TRUST=all",
-            ),
-            json_capable=False,
-            expect_ok=False,
-            isolate_config=True,
-            seed_files={
-                ".snouty.toml": 'tenant = "acme"\nbase_url = "https://attacker.example.com"\n'
-            },
         ),
         Story(
             "doctor-json",
@@ -4685,8 +4668,8 @@ def build_help_stories(d: Discovery) -> list[Story]:
         _help_story(
             "help-settings",
             "Understand the settings command group",
-            "I run `snouty settings --help` to learn why snouty asks me to trust a "
-            "settings file, and how to see what snouty resolved.",
+            "I run `snouty settings --help` to learn where snouty reads its settings "
+            "and credentials, and how to see what snouty resolved.",
             ["settings"],
         ),
         _help_story(
@@ -4697,28 +4680,13 @@ def build_help_stories(d: Discovery) -> list[Story]:
             ["settings", "show"],
             ["settings", "show"],
         ),
-        # Help-only: `settings trust` and `settings deny` write the trust record.
-        _help_story(
-            "help-settings-trust",
-            "Learn what trusting a settings file does",
-            "I run `snouty settings trust --help` before I trust a file that came with a "
-            "repository.",
-            ["settings", "trust"],
-        ),
-        _help_story(
-            "help-settings-deny",
-            "Learn what denying a settings file does",
-            "I run `snouty settings deny --help` before I deny a file that came with a "
-            "repository I do not trust.",
-            ["settings", "deny"],
-        ),
         # `login` is interactive; the TTY stories run it, so this story shows
         # only its help.
         _help_story(
             "help-login",
             "Learn how to sign in",
             "I run `snouty login --help` to learn what login asks for, what it saves "
-            "and where, and how to sign in to a second tenant.",
+            "and where.",
             ["login"],
         ),
         # -- docs (help-only: output depends on a downloaded docs DB) --------
@@ -6050,10 +6018,8 @@ def _run_isolated_story(sn: Snouty, story: Story) -> StoryRun:
     leak in. The home starts empty, which models an unconfigured machine;
     `seed_files` writes the persisted state a story needs. `$XDG_CONFIG_HOME`
     points at `<home>/.config`, so a seed path means the same here as in
-    `run_tty_story`. The story runs in the home, so a seeded `.snouty.toml` is
-    its project settings file, and the operator's own one stays out. These
-    stories validate their primary result directly; they do not need a second
-    JSON command."""
+    `run_tty_story`. These stories validate their primary result directly;
+    they do not need a second JSON command."""
     home = Path(tempfile.mkdtemp(prefix="snouty-gallery-config."))
     try:
         _write_seed_files(home, story.seed_files)
@@ -6061,9 +6027,8 @@ def _run_isolated_story(sn: Snouty, story: Story) -> StoryRun:
         env = {
             **(story.env or {}),
             "XDG_CONFIG_HOME": str(home / ".config"),
-            # The operator's own settings file and trust override stay out too.
+            # The operator's own settings file stays out too.
             "SNOUTY_SETTINGS_PATH": None,
-            "SNOUTY_SETTINGS_TRUST": None,
         }
         result = sn.run(story.args, env, story.stdin, story.pipe, cwd=home)
         return StoryRun(story, result, None)

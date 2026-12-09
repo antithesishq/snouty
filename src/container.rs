@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
-use chrono::Utc;
 use color_eyre::{
     Section, SectionExt,
     eyre::{Context, OptionExt, Result, eyre},
@@ -17,7 +16,7 @@ use crate::error::user_error;
 use crate::process::output_with_timeout;
 use crate::registry::{self, Registry};
 use crate::settings::{
-    ANTITHESIS_PROFILE_ENV_VAR_NAME, CONTAINER_ENGINE_VAR_NAME, ContainerEngine,
+    ANTITHESIS_REGISTRY_VAR_NAME, CONTAINER_ENGINE_VAR_NAME, ContainerEngine,
     SNOUTY_SETTINGS_PATH_VAR_NAME, Settings, mkdir,
 };
 
@@ -67,14 +66,13 @@ impl std::fmt::Display for Architecture {
 
 /// The tenant registry credential that `snouty launch` presents when it
 /// pushes: [`registry::USERNAME`] and `secret`, for `registry`.
-/// `settings_path` and `profile` are the `--settings` and `--profile` flags
-/// of the launch. A `docker-credential-snouty` that the engine runs gets them
-/// in its environment, so that it resolves the settings of the launch.
+/// `settings_path` is the `--settings` flag of the launch. A
+/// `docker-credential-snouty` that the engine runs gets it in its
+/// environment, so that it resolves the settings of the launch.
 pub struct TenantRegistryAuth {
     pub registry: Registry,
     pub secret: String,
     pub settings_path: Option<PathBuf>,
-    pub profile: Option<String>,
 }
 
 /// The environment of each push and manifest round trip to `registry`, which
@@ -90,19 +88,21 @@ struct TenantRegistryEnv {
 }
 
 impl TenantRegistryEnv {
-    /// `env`, plus the `--settings` and `--profile` flags of `auth`.
+    /// `env`, plus the registry and the `--settings` flag of `auth`. The
+    /// helper needs the registry because no setting names the registry that
+    /// the tenant reports.
     fn new(
         auth: TenantRegistryAuth,
         mut env: Vec<(&'static str, OsString)>,
         auth_file: Option<tempfile::NamedTempFile>,
     ) -> Self {
+        env.push((
+            ANTITHESIS_REGISTRY_VAR_NAME,
+            auth.registry.to_string().into(),
+        ));
         env.extend(
             auth.settings_path
                 .map(|path| (SNOUTY_SETTINGS_PATH_VAR_NAME, path.into_os_string())),
-        );
-        env.extend(
-            auth.profile
-                .map(|profile| (ANTITHESIS_PROFILE_ENV_VAR_NAME, profile.into())),
         );
         Self {
             registry: auth.registry,
@@ -850,13 +850,18 @@ impl ContainerRuntime for DockerRuntime {
     }
 }
 
-/// Generate a unique image reference with a timestamp + random suffix tag.
-pub fn generate_image_ref(registry: &Registry) -> String {
-    let ts = Utc::now().format("%Y%m%d-%H%M%S");
+/// A config image name with no registry and a unique tag: a timestamp and
+/// a random suffix.
+pub fn new_config_image_name() -> String {
+    let ts = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     let mut buf = [0u8; 2];
     getrandom::fill(&mut buf).expect("failed to get random bytes");
     let suffix = format!("{:02x}{:02x}", buf[0], buf[1]);
-    format!("{registry}/snouty-config:{ts}-{suffix}")
+    format!("snouty-config:{ts}-{suffix}")
+}
+
+pub fn config_image_ref(registry: &Registry, name: &str) -> String {
+    format!("{registry}/{name}")
 }
 
 /// Whether the `docker` binary is podman.
@@ -1397,7 +1402,6 @@ mod tests {
             registry: TENANT_HOST.parse().unwrap(),
             secret: FAKE_API_KEY_A.to_string(),
             settings_path: Some(PathBuf::from("launch.toml")),
-            profile: Some("acme".to_string()),
         }
     }
 
@@ -1452,7 +1456,7 @@ mod tests {
                 r#"if [ -z "${{DOCKER_AUTH_CONFIG+x}}" ]; then auth=unset
 elif [ "$DOCKER_AUTH_CONFIG" = '{auth_config}' ]; then auth=expected
 else auth=other; fi
-printf '%s|%s|%s|%s\n' "$1" "$auth" "${{ANTITHESIS_PROFILE-unset}}" "${{SNOUTY_SETTINGS_PATH-unset}}" >> '{log}'
+printf '%s|%s|%s\n' "$1" "$auth" "${{SNOUTY_SETTINGS_PATH-unset}}" >> '{log}'
 case "$1" in
   push) echo 'latest: digest: sha256:pushed size: 1';;
   manifest) echo '{{"schemaVersion":2}}';;
@@ -1480,14 +1484,13 @@ esac
         let commands: Vec<&str> = log.iter().map(|fields| fields[0].as_str()).collect();
         assert_eq!(commands, ["push", "manifest", "manifest", "push"]);
         for fields in &log[..2] {
-            assert_eq!(fields[1..], ["expected", "acme", "launch.toml"]);
+            assert_eq!(fields[1..], ["expected", "launch.toml"]);
         }
         for fields in &log[2..] {
             assert_eq!(
                 fields[1..],
                 [
                     parent_auth_state(DOCKER_AUTH_CONFIG_ENV).to_string(),
-                    parent_var(ANTITHESIS_PROFILE_ENV_VAR_NAME),
                     parent_var(SNOUTY_SETTINGS_PATH_VAR_NAME)
                 ]
             );
@@ -1497,7 +1500,7 @@ esac
     /// On the push and the manifest round trip to the tenant registry, podman
     /// gets an auth file that sends it to the snouty credential helper, finds
     /// the helper, a link to snouty in the config dir, first on its `PATH`,
-    /// and gets the settings flags of the launch. Neither file holds the
+    /// and gets the settings flag of the launch. Neither file holds the
     /// secret, and the link replaces a stale link of a past launch. The auth
     /// file goes away with the runtime. Other round trips get none of this.
     #[test]
@@ -1517,7 +1520,7 @@ esac
 elif [ "$REGISTRY_AUTH_FILE" = '{auth_file}' ]; then auth=$(cat "$REGISTRY_AUTH_FILE")
 else auth=other; fi
 helper_dir=${{PATH%%:*}}
-printf '%s|%s|%s|%s|%s|%s\n' "$1" "$auth" "$helper_dir" "$(readlink "$helper_dir/{HELPER_NAME}")" "${{ANTITHESIS_PROFILE-unset}}" "${{SNOUTY_SETTINGS_PATH-unset}}" >> '{log}'
+printf '%s|%s|%s|%s|%s\n' "$1" "$auth" "$helper_dir" "$(readlink "$helper_dir/{HELPER_NAME}")" "${{SNOUTY_SETTINGS_PATH-unset}}" >> '{log}'
 case "$1" in
   push) for arg in "$@"; do case "$arg" in --digestfile=*) printf 'sha256:pushed' > "${{arg#--digestfile=}}";; esac; done;;
   manifest) echo '{{"manifests":[]}}';;
@@ -1552,20 +1555,14 @@ esac
             );
             assert_eq!(Path::new(&fields[2]), config_dir);
             assert_eq!(Path::new(&fields[3]), snouty);
-            assert_eq!(fields[4..], ["acme", "launch.toml"]);
+            assert_eq!(fields[4], "launch.toml");
         }
         assert!(!auth_file.exists(), "{}", auth_file.display());
         let parent_path = parent_var(PATH_ENV);
         for fields in &log[2..] {
             assert_eq!(fields[1], parent_auth_state(REGISTRY_AUTH_FILE_ENV));
             assert_eq!(fields[2], parent_path.split(':').next().unwrap());
-            assert_eq!(
-                fields[4..],
-                [
-                    parent_var(ANTITHESIS_PROFILE_ENV_VAR_NAME),
-                    parent_var(SNOUTY_SETTINGS_PATH_VAR_NAME)
-                ]
-            );
+            assert_eq!(fields[4], parent_var(SNOUTY_SETTINGS_PATH_VAR_NAME));
         }
     }
 
@@ -1694,27 +1691,14 @@ esac
     }
 
     #[test]
-    fn generate_image_ref_format() {
-        let image_ref =
-            generate_image_ref(&"us-central1-docker.pkg.dev/proj/repo".parse().unwrap());
-        assert!(
-            image_ref.starts_with("us-central1-docker.pkg.dev/proj/repo/snouty-config:"),
-            "got: {image_ref}"
-        );
-        // Tag should be YYYYMMDD-HHMMSS-XXXX format (20 chars)
-        let tag = image_ref.rsplit(':').next().unwrap();
+    fn a_config_image_name_has_a_timestamp_and_random_tag() {
+        let name = new_config_image_name();
+        let tag = name
+            .strip_prefix("snouty-config:")
+            .unwrap_or_else(|| panic!("got: {name}"));
         assert!(
             tag.len() == 20 && tag.chars().nth(8) == Some('-') && tag.chars().nth(15) == Some('-'),
             "tag format should be YYYYMMDD-HHMMSS-XXXX, got: {tag}"
-        );
-    }
-
-    #[test]
-    fn generate_image_ref_drops_the_scheme_and_trailing_slash_of_the_setting() {
-        let image_ref = generate_image_ref(&"https://registry.example.com/repo/".parse().unwrap());
-        assert!(
-            image_ref.starts_with("registry.example.com/repo/snouty-config:"),
-            "got: {image_ref}"
         );
     }
 
@@ -2015,16 +1999,18 @@ esac
         );
     }
 
-    /// `generate_image_ref` spells the config image, `strip_registry` takes the
-    /// address back off, and the platform never sees the address it was pushed
-    /// to. The two have to agree on the separator for that to hold.
+    /// `strip_registry` must undo `config_image_ref`, because the platform
+    /// never sees the registry that the image is pushed to.
     #[test]
     fn a_generated_config_ref_strips_back_to_a_bare_name() {
         for registry in [
             "us-central1-docker.pkg.dev/proj/repo",
             "us-central1-docker.pkg.dev/proj/repo/",
+            "https://us-central1-docker.pkg.dev/proj/repo",
         ] {
-            let bare = strip_registry(&generate_image_ref(&registry.parse().unwrap()), registry);
+            let registry: Registry = registry.parse().unwrap();
+            let image_ref = config_image_ref(&registry, &new_config_image_name());
+            let bare = strip_registry(&image_ref, &registry.to_string());
             assert!(bare.starts_with("snouty-config:"), "got: {bare}");
             assert!(!bare.contains('/'), "got: {bare}");
         }

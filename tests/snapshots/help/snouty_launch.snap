@@ -16,16 +16,17 @@ snouty does not build or pull your service images, and does not run `build:`
 stanzas. By default, every image that the run needs must be in the local image
 store, for example from `docker compose build`, and snouty pushes them
 automatically. Add --allow-remote-images to skip this check for images that are
-not on this machine.
+not on this machine. snouty pushes to the `registry` setting, or, when it is not
+set, to the registry that your tenant reports.
 
 Alternatively, pass a pre-built config image directly:
   snouty launch --launcher basic_test \
     --config-image us-central1-docker.pkg.dev/proj/repo/config:latest \
     --max-compute-hours 24
 
---max-compute-hours sets the run's budget of compute hours, up to 1000. One
-compute hour is one core running for one hour. The server default is 48 compute
-hours. Requires tenant version 67 or newer.
+--max-compute-hours sets the run's budget of compute hours. One compute hour is
+one core running for one hour. The tenant sets the maximum. The server default
+is 48 compute hours. Requires tenant version 67 or newer.
 
 The tier (--performance-tier) sets how many cores the run uses: 48 on standard
 (the default), 96 on fast and 192 on turbo. The budget buys its compute hours
@@ -117,10 +118,10 @@ Options:
           that order, such as 90s, 5m or 1h30m; a bare number is not permitted
 
       --max-compute-hours <MAX_COMPUTE_HOURS>
-          Compute hours for the run, setup included, at most 1000. One compute
-          hour is one core running for one hour. The minimum depends on
-          --performance-tier. The server default is 48. Requires tenant version
-          67 or newer
+          Compute hours for the run, setup included. One compute hour is one
+          core running for one hour. The minimum depends on --performance-tier,
+          and the tenant sets the maximum. The server default is 48. Requires
+          tenant version 67 or newer
 
       --setup-timeout <SETUP_TIMEOUT>
           Fail the run immediately if setup takes longer than this, in whole
@@ -197,8 +198,5 @@ Options:
           Log API requests to stderr (authentication tokens redacted)
 
       --settings <SETTINGS>
-          Path to the snouty settings file (default: ./.snouty.toml; overrides
-          SNOUTY_SETTINGS_PATH)
-
-      --profile <PROFILE>
-          Settings profile to select (overrides ANTITHESIS_PROFILE)
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

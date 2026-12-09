@@ -14,10 +14,12 @@
 //! in that order); fractional components like `1.5h` are rejected, since the
 //! bare-minutes form already covers that.
 
-use chrono::{
-    DateTime, Local, LocalResult, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone,
-    Utc,
-};
+use jiff::civil::Date;
+use jiff::fmt::StdFmtWrite;
+use jiff::fmt::friendly::{Designator, Spacing, SpanPrinter};
+use jiff::fmt::temporal::Pieces;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Span, Timestamp};
 
 use std::error::Error;
 use std::fmt;
@@ -160,25 +162,12 @@ impl fmt::Display for HumanDuration {
     /// Minimized `h`/`m`/`s` form: each nonzero component in order (e.g.
     /// `1h30m`, `1m30s`, `1h1m1s`), or `0s` for zero.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let total = self.seconds();
-        let (hours, mins, secs) = (
-            total / SECS_PER_HOUR,
-            (total % SECS_PER_HOUR) / SECS_PER_MINUTE,
-            total % SECS_PER_MINUTE,
-        );
-        if total == 0 {
-            return f.write_str("0s");
-        }
-        if hours != 0 {
-            write!(f, "{hours}h")?;
-        }
-        if mins != 0 {
-            write!(f, "{mins}m")?;
-        }
-        if secs != 0 {
-            write!(f, "{secs}s")?;
-        }
-        Ok(())
+        const PRINTER: SpanPrinter = SpanPrinter::new()
+            .designator(Designator::Compact)
+            .spacing(Spacing::None);
+        PRINTER
+            .print_unsigned_duration(&self.0, StdFmtWrite(f))
+            .map_err(|_| fmt::Error)
     }
 }
 
@@ -255,102 +244,102 @@ const DISPLAY_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Writes `time` as the local wall time, without the zone, such as
 /// `2026-05-27 08:25:13`.
-pub(crate) fn format_timestamp_for_display(time: DateTime<Utc>) -> String {
-    time.with_timezone(&Local)
-        .format(DISPLAY_FORMAT)
+pub(crate) fn format_timestamp_for_display(time: Timestamp) -> String {
+    TimeZone::system()
+        .to_datetime(time)
+        .strftime(DISPLAY_FORMAT)
         .to_string()
 }
 
 /// [`format_timestamp_for_display`] for an RFC 3339 string from the server.
 /// Returns the string as it is when it does not parse.
 pub(crate) fn format_rfc3339_for_display(raw: &str) -> String {
-    DateTime::parse_from_rfc3339(raw).map_or_else(
-        |_| raw.to_string(),
-        |time| format_timestamp_for_display(time.to_utc()),
+    raw.parse()
+        .map_or_else(|_| raw.to_string(), format_timestamp_for_display)
+}
+
+fn out_of_range(text: &str) -> String {
+    format!(
+        "{text} is outside the range of a timestamp, {} to {}",
+        Timestamp::MIN,
+        Timestamp::MAX
     )
 }
 
-/// Reads a time relative to `now`: `now`, or a whole number of minutes,
-/// hours, days, weeks or months before it, such as `3 days ago`. A day is 24
-/// hours, and a month is a calendar month.
-fn parse_relative_time(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+/// Reads a time relative to `now`: `now`, or a span before it in the
+/// friendly or ISO 8601 form of [`Span`], such as `3 days ago`, `1h30m ago`
+/// or `-P2W`. A day is 24 hours, and a month is a calendar month. Returns
+/// `None` when `text` is not a span.
+fn parse_relative_time(text: &str, now: Timestamp) -> Option<Result<Timestamp, String>> {
     if text == "now" {
-        return Some(now);
+        return Some(Ok(now));
     }
-    let mut words = text.split_ascii_whitespace();
-    let (Some(count), Some(unit), Some("ago"), None) =
-        (words.next(), words.next(), words.next(), words.next())
-    else {
-        return None;
-    };
-    if !count.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    let span: Span = text.parse().ok()?;
+    if !span.is_negative() {
+        return Some(Err(format!(
+            "{text} is not in the past: add `ago`, such as `3 days ago`"
+        )));
     }
-    let count: u32 = count.parse().ok()?;
-    let delta = match unit.strip_suffix('s').unwrap_or(unit) {
-        "minute" => TimeDelta::minutes(count.into()),
-        "hour" => TimeDelta::hours(count.into()),
-        "day" => TimeDelta::days(count.into()),
-        "week" => TimeDelta::weeks(count.into()),
-        "month" => return now.checked_sub_months(Months::new(count)),
-        _ => return None,
-    };
-    now.checked_sub_signed(delta)
+    let then = now
+        .to_zoned_datetime(TimeZone::UTC)
+        .checked_add(span)
+        .map(|then| then.timestamp())
+        .map_err(|_| out_of_range(text));
+    Some(then)
 }
 
 /// Reads a timestamp argument: a date (the start of that day), a time as
-/// snouty prints it or with a `T`, an RFC 3339 time, or a time relative to
-/// the present, such as `3 days ago`. A value without an offset is a local
-/// wall time. A wall time that a clock change skips is an error.
-pub(crate) fn parse_timestamp_arg(text: &str) -> Result<DateTime<Utc>, String> {
-    if let Some(time) = parse_relative_time(text, Utc::now()) {
-        return Ok(time);
+/// snouty prints it or in another ISO 8601 form, an RFC 3339 time, or a time
+/// relative to the present, such as `3 days ago`. A value without an offset is a local
+/// wall time. A wall time that a clock change skips is an error, and so is a
+/// time outside the range of a timestamp. Surrounding whitespace is ignored.
+pub(crate) fn parse_timestamp_arg(text: &str) -> Result<Timestamp, String> {
+    let text = text.trim();
+    if let Some(time) = parse_relative_time(text, Timestamp::now()) {
+        return time;
     }
     if let Ok(time) = text.parse() {
         return Ok(time);
     }
-    if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-        return Ok(start_of_local_calendar_day(date));
+    let expected = || {
+        "expected a date (2026-10-01), a time as snouty prints it \
+         (2026-10-01 12:00:00), an RFC 3339 time (2026-10-01T12:00:00Z), or a \
+         relative time (now, 3 days ago)"
+            .to_string()
+    };
+    let pieces = Pieces::parse(text).map_err(|_| expected())?;
+    // A time with an offset that does not parse as a timestamp is out of
+    // range.
+    if pieces.offset().is_some() {
+        return Err(out_of_range(text));
     }
-    let wall_time = NaiveDateTime::parse_from_str(text, DISPLAY_FORMAT)
-        // `NaiveDateTime`'s own parser reads the `T` form, and a fraction.
-        .or_else(|_| text.parse())
-        .map_err(|_| {
-            "expected a date (2026-10-01), a time as snouty prints it \
-             (2026-10-01 12:00:00), an RFC 3339 time (2026-10-01T12:00:00Z), or a \
-             relative time (now, 3 days ago)"
-                .to_string()
-        })?;
-    instant_of_wall_time(wall_time).ok_or_else(|| {
-        format!("{text} does not exist in the local timezone (a clock change skips it)")
-    })
+    if pieces.time_zone_annotation().is_some() {
+        return Err(expected());
+    }
+    let Some(time) = pieces.time() else {
+        return start_of_local_calendar_day(pieces.date()).map_err(|_| out_of_range(text));
+    };
+    let ambiguous = TimeZone::system().to_ambiguous_timestamp(pieces.date().to_datetime(time));
+    if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+        return Err(format!(
+            "{text} does not exist in the local timezone (a clock change skips it)"
+        ));
+    }
+    // A clock change shows the time twice: take the earlier instant.
+    ambiguous.earlier().map_err(|_| out_of_range(text))
 }
 
 /// The date of the local calendar day that holds `instant`.
-pub(crate) fn local_calendar_date(instant: DateTime<Utc>) -> NaiveDate {
-    instant.with_timezone(&Local).date_naive()
+pub(crate) fn local_calendar_date(instant: Timestamp) -> Date {
+    TimeZone::system().to_datetime(instant).date()
 }
 
-/// The first instant of the local calendar day `date`.
-pub(crate) fn start_of_local_calendar_day(date: NaiveDate) -> DateTime<Utc> {
-    // A few zones skip midnight: the day then starts at its first minute that
-    // exists.
-    (0..24 * 60)
-        .find_map(|minute| {
-            instant_of_wall_time(date.and_time(NaiveTime::MIN) + TimeDelta::minutes(minute))
-        })
-        .expect("a calendar day has a minute that exists")
-}
-
-/// The instant at which the local clock shows `wall_time`, or `None` when a
-/// clock change skips it.
-fn instant_of_wall_time(wall_time: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match Local.from_local_datetime(&wall_time) {
-        LocalResult::Single(time) => Some(time.to_utc()),
-        // A clock change shows the time twice: take the earlier instant.
-        LocalResult::Ambiguous(a, b) => Some(a.min(b).to_utc()),
-        LocalResult::None => None,
-    }
+/// The first instant of the local calendar day `date`. A few zones skip
+/// midnight: the day then starts at the end of the skipped time. Fails when
+/// the day is outside the range of a timestamp.
+pub(crate) fn start_of_local_calendar_day(date: Date) -> Result<Timestamp, jiff::Error> {
+    date.to_zoned_datetime(TimeZone::system())
+        .map(|day| day.timestamp())
 }
 
 #[cfg(test)]
@@ -551,7 +540,7 @@ mod tests {
                 .min_value(0)
                 .max_value(250_000_000_000),
         );
-        let time = DateTime::from_timestamp(seconds, 0).unwrap();
+        let time = Timestamp::from_second(seconds).unwrap();
         let printed = format_timestamp_for_display(time);
         // A wall time that a clock change shows twice reads as the earlier
         // instant, so `expected` is `time` or an instant before it.
@@ -560,59 +549,116 @@ mod tests {
         assert_eq!(format_timestamp_for_display(expected), printed);
         let t_form = printed.replace(' ', "T");
         assert_eq!(parse_timestamp_arg(&t_form), Ok(expected), "{printed}");
-        assert_eq!(parse_timestamp_arg(&time.to_rfc3339()), Ok(time));
+        assert_eq!(parse_timestamp_arg(&time.to_string()), Ok(time));
         let date = local_calendar_date(time);
         assert_eq!(
-            parse_timestamp_arg(&date.format("%Y-%m-%d").to_string()),
-            Ok(start_of_local_calendar_day(date))
+            parse_timestamp_arg(&date.to_string()),
+            start_of_local_calendar_day(date).map_err(|err| err.to_string())
         );
     }
 
     #[test]
     fn parse_relative_time_counts_back_from_now() {
-        let now: DateTime<Utc> = "2026-03-31T12:00:00Z".parse().unwrap();
-        let at = |text: &str| parse_relative_time(text, now).map(|time| time.to_rfc3339());
-        assert_eq!(at("now").as_deref(), Some("2026-03-31T12:00:00+00:00"));
-        assert_eq!(
-            at("90 minutes ago").as_deref(),
-            Some("2026-03-31T10:30:00+00:00")
-        );
-        assert_eq!(
-            at("1 hour ago").as_deref(),
-            Some("2026-03-31T11:00:00+00:00")
-        );
-        assert_eq!(
-            at("3 days ago").as_deref(),
-            Some("2026-03-28T12:00:00+00:00")
-        );
-        assert_eq!(
-            at("2 weeks ago").as_deref(),
-            Some("2026-03-17T12:00:00+00:00")
-        );
-        // February has no day 31: a month ends on its last day.
-        assert_eq!(
-            at("1 month ago").as_deref(),
-            Some("2026-02-28T12:00:00+00:00")
-        );
+        let now: Timestamp = "2026-03-31T12:00:00Z".parse().unwrap();
+        let at = |text: &str| {
+            parse_relative_time(text, now).map(|time| time.map(|time| time.to_string()))
+        };
+        for (text, expected) in [
+            ("now", "2026-03-31T12:00:00Z"),
+            ("90 minutes ago", "2026-03-31T10:30:00Z"),
+            ("1 hour ago", "2026-03-31T11:00:00Z"),
+            ("1.5 hours ago", "2026-03-31T10:30:00Z"),
+            ("1h30m ago", "2026-03-31T10:30:00Z"),
+            ("3 days ago", "2026-03-28T12:00:00Z"),
+            ("3d ago", "2026-03-28T12:00:00Z"),
+            ("-3 days", "2026-03-28T12:00:00Z"),
+            ("-P3D", "2026-03-28T12:00:00Z"),
+            ("2 weeks ago", "2026-03-17T12:00:00Z"),
+            ("2 weeks 3 days ago", "2026-03-14T12:00:00Z"),
+            // February has no day 31: a month ends on its last day.
+            ("1 month ago", "2026-02-28T12:00:00Z"),
+            ("1 year ago", "2025-03-31T12:00:00Z"),
+        ] {
+            assert_eq!(at(text), Some(Ok(expected.to_string())), "{text}");
+        }
+        for text in ["3 days", "+3 days", "0 days ago", "P3D"] {
+            let err = at(text).unwrap().unwrap_err();
+            assert!(err.contains("not in the past"), "{text}: {err}");
+        }
+        let err = at("19000 years ago").unwrap().unwrap_err();
+        assert!(err.contains("outside the range of a timestamp"), "{err}");
         for text in [
             "",
             "ago",
-            "3 days",
             "days ago",
             "-3 days ago",
             "+3 days ago",
             "3 fortnights ago",
             "3 days ago now",
-            "1.5 hours ago",
+            "2026-03-31",
         ] {
             assert_eq!(at(text), None, "{text}");
         }
     }
 
+    /// A wall time without seconds, or with a fraction, is a local time.
+    #[test]
+    fn parse_timestamp_arg_reads_a_wall_time_at_any_precision() {
+        let local = |text: &str| {
+            let time = jiff::civil::DateTime::from_str(text).unwrap();
+            TimeZone::system().to_ambiguous_timestamp(time).earlier()
+        };
+        for text in [
+            "2026-10-01 12:00",
+            "2026-10-01T12:00",
+            "2026-10-01 12:00:00.5",
+        ] {
+            assert_eq!(parse_timestamp_arg(text).ok(), local(text).ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_timestamp_arg_ignores_surrounding_whitespace() {
+        for text in [
+            "now",
+            "3 days ago",
+            "2026-10-01",
+            "2026-10-01 12:00:00",
+            "2026-10-01T12:00:00Z",
+        ] {
+            let padded = format!(" {text}\t");
+            let (padded, text) = (parse_timestamp_arg(&padded), parse_timestamp_arg(text));
+            // `now` and `3 days ago` read the clock, so compare them loosely.
+            assert_eq!(padded.is_ok(), text.is_ok(), "{text:?}");
+            assert!(
+                padded
+                    .unwrap()
+                    .duration_since(text.unwrap())
+                    .abs()
+                    .as_secs()
+                    < 5
+            );
+        }
+    }
+
+    #[test]
+    fn a_time_outside_the_range_of_a_timestamp_names_the_range() {
+        for text in [
+            "-009999-01-01",
+            "9999-12-31 23:59:59",
+            "9999-12-31T23:59:59Z",
+        ] {
+            let err = parse_timestamp_arg(text).unwrap_err();
+            assert!(err.contains("outside the range of a timestamp"), "{err}");
+        }
+    }
+
     #[test]
     fn parse_timestamp_arg_names_the_forms_it_accepts() {
-        let err = parse_timestamp_arg("2026-10-01 12:00").unwrap_err();
-        assert!(err.contains("2026-10-01 12:00:00"), "{err}");
+        for text in ["2026-10-01 noon", "2026-10-01T12:00[UTC]"] {
+            let err = parse_timestamp_arg(text).unwrap_err();
+            assert!(err.contains("2026-10-01 12:00:00"), "{text}: {err}");
+        }
     }
 
     #[hegel::test]

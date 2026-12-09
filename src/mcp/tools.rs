@@ -7,9 +7,9 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
-use chrono::{DateTime, Utc};
 use clap::Arg;
 use color_eyre::eyre::{Result, bail, eyre};
+use jiff::Timestamp;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
@@ -251,11 +251,14 @@ const DURATION_PATTERN: &str =
 
 const KV_PAIR_PATTERN: &str = "^[^=]+=";
 
-/// Matches a timestamp without an offset, as snouty prints it.
-const TIMESTAMP_PATTERN: &str = r"^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?$";
+/// Matches a timestamp without an offset, as snouty prints it, or with
+/// fewer digits of seconds. The parser ignores surrounding whitespace, and so
+/// do both patterns.
+const TIMESTAMP_PATTERN: &str = r"^\s*\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d(\.\d+)?)?\s*$";
 
-/// Matches a time relative to the present, such as `3 days ago`.
-const RELATIVE_TIME_PATTERN: &str = r"^(now|\d+\s+(minute|hour|day|week|month)s?\s+ago)$";
+/// Matches a time relative to the present, such as `3 days ago` or
+/// `-1h30m`. The pattern is looser than the parser.
+const RELATIVE_TIME_PATTERN: &str = r"^\s*(now|-.+|.+ago)\s*$";
 
 impl ValueType {
     fn of(arg: &Arg) -> Self {
@@ -285,7 +288,7 @@ fn value_schema(arg: &Arg) -> (ValueType, Value) {
         (ValueType::Integer, range)
     } else if is(TypeId::of::<VTime>()) {
         (ValueType::Number, json!({}))
-    } else if is(TypeId::of::<DateTime<Utc>>()) {
+    } else if is(TypeId::of::<Timestamp>()) {
         let formats = json!({ "anyOf": [
             { "format": "date" },
             { "format": "date-time" },
@@ -600,7 +603,7 @@ mod tests {
         for name in ToolName::ALL {
             let tool = &name.spec().tool;
             let properties = tool.input_schema["properties"].as_object().unwrap();
-            for global in ["verbose", "settings", "profile", "help", "detail"] {
+            for global in ["verbose", "settings", "help", "detail"] {
                 assert!(!properties.contains_key(global), "{name}: {global}");
             }
             assert_eq!(
@@ -714,6 +717,18 @@ mod tests {
             for bare in [BareUnit::Minutes, BareUnit::Seconds] {
                 assert_eq!(HumanDuration::parse(&text, bare), Ok(parsed), "{text:?}");
             }
+        }
+    }
+
+    /// A relative time that parses matches the relative time pattern.
+    #[hegel::test]
+    fn relative_time_pattern_matches_what_parses(tc: hegel::TestCase) {
+        let text = tc.draw(hegel::generators::from_regex(
+            r"[-+]?([0-9]{1,3}(\.5)? ?(s|m|h|d|w|mo|y|hours?|days?|weeks?|months?) ?){1,2}(ago)?",
+        ));
+        let pattern = regex::Regex::new(RELATIVE_TIME_PATTERN).unwrap();
+        if crate::time::parse_timestamp_arg(&text).is_ok() {
+            assert!(pattern.is_match(&text), "{text:?}");
         }
     }
 

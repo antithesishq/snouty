@@ -23,10 +23,6 @@ ignore = [
     # still require nix 0.26.
     # https://rustsec.org/advisories/RUSTSEC-2026-0441
     { id = "RUSTSEC-2026-0441", reason = "unmaintained, tests only; expectrl 0.9.0 still requires nix 0.26" },
-    # chrono is unmaintained. snouty uses jiff, but rmcp 3.11.0, the latest,
-    # still requires chrono, and turns on schemars' chrono04 feature.
-    # https://rustsec.org/advisories/RUSTSEC-2026-0543
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade available; rmcp 3.11.0 still requires chrono" },
 ]
 
 [licenses]

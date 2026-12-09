@@ -1613,9 +1613,17 @@ def launched_run_id(stdout: str) -> str | None:
     return run if isinstance(run, str) and run else None
 
 
-def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun:
+def rate_limited(launch: Result) -> bool:
+    """Whether `snouty launch` failed on the Antithesis API's rate limit."""
+    return not launch.ok and (
+        "rate limit" in launch.combined or '"statusCode":429' in launch.combined
+    )
+
+
+def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun | None:
     """The gallery's run. With `reuse`, prefer a live run that the gallery
-    launched; otherwise launch one."""
+    launched; otherwise launch one. None when the API rate-limits the
+    launch: the gallery then leaves out the run stories, as `--no-run` does."""
     row = _live_gallery_run(sn) if reuse else None
     if row is not None:
         print(f"  reusing gallery run {row['run_id']}", file=sys.stderr)
@@ -1624,6 +1632,13 @@ def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun:
     # The timestamp helps a person tell the gallery's runs apart in the web UI.
     description = f"{GALLERY_RUN_DESCRIPTION} {datetime.now().isoformat()}"
     launch = sn.run(gallery_launch_args(description))
+    if rate_limited(launch):
+        print(
+            "  the API rate-limited the launch; leaving out the run stories, "
+            "as --no-run does",
+            file=sys.stderr,
+        )
+        return None
     run = launched_run_id(launch.stdout)
     if not launch.ok or run is None:
         raise GalleryError(
@@ -2062,8 +2077,8 @@ def all_created_after(ts: str):
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         rows = sr.rows or []
         lo = datetime.fromisoformat(ts)
-        bad = [r for r in rows if datetime.fromisoformat(r["created_at"]) < lo]
-        return (bool(rows) and not bad, f"{len(rows)} rows, all >= {ts}")
+        bad = [r for r in rows if datetime.fromisoformat(r["created_at"]) <= lo]
+        return (bool(rows) and not bad, f"{len(rows)} rows, all > {ts}")
 
     return chk
 
@@ -2097,11 +2112,11 @@ def expect_message(*needles: str):
     return chk
 
 
-def caret_under(query: str, segment: str):
+def caret_under(query: str, token: str):
     """The rejection prints `query` on a line of its own, and the caret line
-    right under it points into `segment`, the part of the query that fails."""
-    start = query.index(segment)
-    end = start + len(segment)
+    right under it points into `token`, the part of the query that is wrong."""
+    start = query.index(token)
+    end = start + len(token) - 1
 
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         lines = sr.result.combined.splitlines()
@@ -2116,7 +2131,7 @@ def caret_under(query: str, segment: str):
             ok = start <= col <= end
             return (
                 ok,
-                f"caret at query column {col}, failing segment spans {start}..{end}",
+                f"caret at query column {col}, {token!r} spans {start}..{end}",
             )
         return (False, "the query is not on a line of its own")
 
@@ -2856,7 +2871,8 @@ def _reachable_doctor_env() -> dict[str, str | None]:
 
 # A long query whose third verb names an invalid field, so the server's caret lands
 # in the middle of the query rather than at its start.
-INVALID_QUERY_SEGMENT = 'not_matches({host: "setup"})'
+INVALID_QUERY_FIELD = "host"
+INVALID_QUERY_SEGMENT = f'not_matches({{{INVALID_QUERY_FIELD}: "setup"}})'
 # Short enough that the query, indented under the error, fits on one line of
 # the gallery's TTY_COLS terminal: a wrapped query moves the caret's column.
 INVALID_QUERY = (
@@ -2948,8 +2964,8 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
         Story(
             "runs-list--created-after",
             "What runs have we kicked off recently?",
-            "I want runs created on or after a given date.",
-            f"Non-empty, and every row was created at/after {d.created_after}.",
+            "I want the runs created after a given time.",
+            f"Non-empty, and every row was created after {d.created_after}.",
             ["runs", "list", "--created-after", d.created_after],
             all_created_after(d.created_after),
         ),
@@ -3342,7 +3358,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "reason naming the valid fields. It must be clear the query (not snouty) "
             "is the problem.",
             ["runs", "search", d.success, INVALID_QUERY, "--check"],
-            caret_under(INVALID_QUERY, INVALID_QUERY_SEGMENT),
+            caret_under(INVALID_QUERY, INVALID_QUERY_FIELD),
             json_capable=False,
             expect_ok=False,
         ),
@@ -4170,23 +4186,7 @@ def build_final_stories(x: GalleryRun, f: FinalCaptures) -> list[Story]:
             ["runs", "modules", x.run, "--detail"],
             non_empty_table,
         ),
-        _help_story(
-            "help-runs-modules",
-            "Learn how to check a run's instrumentation",
-            "I want the help to tell me what each column means, which module IDs I can predict "
-            "from my build, and why a module can be missing.",
-            ["runs", "modules"],
-            ["runs", "modules", x.run, "--detail"],
-            align=(
-                "MODULE",
-                "NAME",
-                "CONTAINER",
-                "PROGRAM",
-                "LANG",
-                "LOCATIONS",
-                "SYMBOLS",
-            ),
-        ),
+        modules_help_story(x.run),
         Story(
             "runs-stream-run-final",
             "Stream my run after it finished",
@@ -4334,6 +4334,21 @@ def _help_story(
         samples=samples,
         align_tokens=align,
         expect_ok=expect_ok,
+    )
+
+
+def modules_help_story(run: str | None) -> Story:
+    """The help story of `runs modules`. With no `run`, as under `--no-run`,
+    it shows the help page alone."""
+    columns = ("MODULE", "NAME", "CONTAINER", "PROGRAM", "LANG", "LOCATIONS", "SYMBOLS")
+    return _help_story(
+        "help-runs-modules",
+        "Learn how to check a run's instrumentation",
+        "I want the help to tell me what each column means, which module IDs I can "
+        "predict from my build, and why a module can be missing.",
+        ["runs", "modules"],
+        ["runs", "modules", run, "--detail"] if run else None,
+        align=columns if run else (),
     )
 
 
@@ -6141,6 +6156,8 @@ def main() -> int:
     )
     validate_slugs = {s.slug for s in build_validate_stories(None)}
     offline_slugs = {s.slug for s in build_offline_stories()}
+    if not args.run:
+        offline_slugs.add(modules_help_story(None).slug)
     need_ready = any(selected(s) for s in ready_slugs)
     need_final = any(selected(s) for s in final_slugs)
     need_run = need_ready or need_final or any(selected(s) for s in launch_slugs)
@@ -6213,6 +6230,7 @@ def main() -> int:
             # a launch to show.
             reuse = not (args.only and selected("launch"))
             run = gallery_run(sn, reuse)
+        if run is not None:
             if run.launch is None and selected("launch"):
                 print(
                     "  no launch story: the gallery reused a live run", file=sys.stderr
@@ -6245,6 +6263,8 @@ def main() -> int:
         # so they always run.
         regular += build_offline_stories()
         regular += mcp_stories
+        if run is None:
+            regular.append(modules_help_story(None))
         regular = [s for s in regular if selected(s.slug)]
 
         # Capture concurrently (subprocess + API roundtrips dominate), preserving

@@ -847,5 +847,55 @@ class PropertyExamplesCheck(unittest.TestCase):
         self.assertFalse(passed, detail)
 
 
+class GalleryStoryChecks(unittest.TestCase):
+    def story(self, slug, d=None):
+        stories = gallery.build_stories(d or gallery.Discovery(success="run-1"))
+        return next(s for s in stories if s.slug == slug)
+
+    def check(self, story, stdout, rows=None, returncode=0):
+        result = gallery.Result(story.args, stdout, "", returncode)
+        run = gallery.StoryRun(story, result, rows)
+        return story.check(run, gallery.Registry())
+
+    def test_caret_must_point_at_the_bad_field(self):
+        story = self.story("runs-search-check-invalid")
+        query = gallery.INVALID_QUERY
+        field = query.index(gallery.INVALID_QUERY_FIELD)
+        segment_end = query.index(gallery.INVALID_QUERY_SEGMENT) + len(
+            gallery.INVALID_QUERY_SEGMENT
+        )
+        for col, ok in ((field, True), (field + 3, True), (segment_end - 1, False)):
+            with self.subTest(col=col):
+                output = f"  {query}\n  {' ' * col}^\ninvalid not_matches"
+                self.assertEqual(self.check(story, output, returncode=1)[0], ok)
+
+    def test_created_after_leaves_out_a_run_at_the_boundary(self):
+        ts = "2026-11-24T22:21:12+00:00"
+        d = gallery.Discovery(success="run-1", created_after=ts)
+        story = self.story("runs-list--created-after", d)
+        later = {"created_at": "2026-11-24T22:21:13+00:00"}
+        self.assertTrue(self.check(story, "", rows=[later])[0])
+        self.assertFalse(self.check(story, "", rows=[later, {"created_at": ts}])[0])
+
+    def test_rate_limited_launch_is_recognized(self):
+        stderr = (
+            "Error: you exceeded the Antithesis API rate limit\n\n"
+            'Note: {"statusCode":429}\n'
+        )
+        limited = gallery.Result(["launch"], "", stderr, 1)
+        self.assertTrue(gallery.rate_limited(limited))
+        failed = gallery.Result(["launch"], "", "Error: bad config\n", 1)
+        self.assertFalse(gallery.rate_limited(failed))
+        launched = gallery.Result(["launch"], '{"runId": "r"}', "", 0)
+        self.assertFalse(gallery.rate_limited(launched))
+
+    def test_modules_help_story_without_a_run_shows_only_the_help(self):
+        story = gallery.modules_help_story(None)
+        self.assertEqual(story.slug, "help-runs-modules")
+        self.assertEqual(story.args, [])
+        self.assertEqual(story.align_tokens, ())
+        self.assertIn("run-1", gallery.modules_help_story("run-1").args)
+
+
 if __name__ == "__main__":
     unittest.main()

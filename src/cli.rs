@@ -6,9 +6,9 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use jiff::Timestamp;
 
 use crate::api::{
     FaultTolerance, PerformanceTier, RunStatus, SearchLimit, SourceRunId, SourceSessionId,
@@ -239,13 +239,9 @@ pub struct Cli {
     #[arg(long, global = true, display_order = 1001)]
     pub verbose: bool,
 
-    /// Path to the snouty settings file (default: ./.snouty.toml; overrides SNOUTY_SETTINGS_PATH)
+    /// Path to a settings file that overrides the global settings file (overrides SNOUTY_SETTINGS_PATH)
     #[arg(long, global = true, display_order = 1002)]
     pub settings: Option<std::path::PathBuf>,
-
-    /// Settings profile to select (overrides ANTITHESIS_PROFILE)
-    #[arg(long, global = true, value_parser = validate_non_empty, display_order = 1003)]
-    pub profile: Option<String>,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -307,7 +303,7 @@ pub enum Commands {
         command: DocsCommands,
     },
 
-    /// Show snouty's settings, and trust or deny a project settings file
+    /// Show snouty's settings
     Settings {
         #[command(subcommand)]
         command: SettingsCommands,
@@ -487,6 +483,19 @@ fn parse_path_segment(value: &str, what: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// clap value parser for `--max-compute-hours`. The tenant sets the maximum,
+/// so this checks only the minimum; clap's `range(1..)` would name `u32::MAX`.
+fn parse_compute_hours(value: &str) -> Result<u32, String> {
+    match value.parse() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(hours) => Ok(hours),
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+            Err(format!("must be at most {}", u32::MAX))
+        }
+        Err(_) => Err("must be a whole number".to_owned()),
+    }
+}
+
 /// The actions of the Docker credential helper protocol.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum DockerCredentialAction {
@@ -500,34 +509,11 @@ pub enum DockerCredentialAction {
     List,
 }
 
-fn validate_non_empty(value: &str) -> Result<String, String> {
-    if value.trim().is_empty() {
-        Err("Value may not be empty or whitespace".to_owned())
-    } else {
-        Ok(value.to_owned())
-    }
-}
-
 #[derive(Subcommand)]
 pub enum SettingsCommands {
     /// Print the settings that snouty resolved
     #[command(arg = json(JsonShape::Object))]
     Show,
-
-    /// Use a project settings file while its content stays the same
-    #[command(arg = json(JsonShape::None))]
-    Trust(SettingsFileArgs),
-
-    /// Ignore a project settings file
-    #[command(arg = json(JsonShape::None))]
-    Deny(SettingsFileArgs),
-}
-
-#[derive(Args)]
-pub struct SettingsFileArgs {
-    /// The project settings file
-    #[arg(default_value = crate::settings::PROJECT_SETTINGS_FILENAME)]
-    pub path: std::path::PathBuf,
 }
 
 #[derive(Subcommand)]
@@ -676,15 +662,15 @@ pub struct LaunchArgs {
     )]
     pub duration: Option<HumanDuration>,
 
-    /// Compute hours for the run, setup included, at most 1000. One compute
-    /// hour is one core running for one hour. The minimum depends on
-    /// --performance-tier. The server default is 48. Requires tenant version
-    /// 67 or newer.
+    /// Compute hours for the run, setup included. One compute hour is one core
+    /// running for one hour. The minimum depends on --performance-tier, and
+    /// the tenant sets the maximum. The server default is 48. Requires tenant
+    /// version 67 or newer.
     #[arg(
         long,
-        value_parser = clap::value_parser!(u16).range(1..=1000),
+        value_parser = parse_compute_hours,
     )]
-    pub max_compute_hours: Option<u16>,
+    pub max_compute_hours: Option<u32>,
 
     #[arg(
         long,
@@ -1144,12 +1130,12 @@ pub struct RunsUsageArgs {
     /// time, or 4 weeks with a weekly rollup, or 6 months with a monthly
     /// rollup]
     #[arg(long, value_parser = parse_timestamp_arg)]
-    pub after: Option<DateTime<Utc>>,
+    pub after: Option<Timestamp>,
 
     /// Only show runs that ended before this time, in the same forms
     /// [default: now]
     #[arg(long, value_parser = parse_timestamp_arg)]
-    pub before: Option<DateTime<Utc>>,
+    pub before: Option<Timestamp>,
 }
 
 #[derive(Args)]
@@ -1217,13 +1203,13 @@ pub struct RunsListArgs {
     /// (e.g. 2026-10-01 12:00:00), RFC 3339 time or relative time (e.g. 3
     /// days ago)
     #[arg(long, value_parser = parse_timestamp_arg)]
-    pub created_after: Option<DateTime<Utc>>,
+    pub created_after: Option<Timestamp>,
 
     /// Only show runs created at or before this date (e.g. 2026-11-01), time
     /// (e.g. 2026-11-01 12:00:00), RFC 3339 time or relative time (e.g. 3
     /// days ago)
     #[arg(long, value_parser = parse_timestamp_arg)]
-    pub created_before: Option<DateTime<Utc>>,
+    pub created_before: Option<Timestamp>,
 
     /// Maximum number of runs to display
     #[arg(short = 'n', long, default_value_t = DEFAULT_RUNS_LIMIT)]
@@ -1254,6 +1240,23 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("args should parse")
+    }
+
+    /// A budget is a whole number from 1 to `u32::MAX`, and each refusal
+    /// names its bound.
+    #[test]
+    fn parse_compute_hours_accepts_1_to_u32_max() {
+        assert_eq!(parse_compute_hours("1"), Ok(1));
+        assert_eq!(parse_compute_hours("4294967295"), Ok(u32::MAX));
+        assert_eq!(parse_compute_hours("0").unwrap_err(), "must be at least 1");
+        assert_eq!(
+            parse_compute_hours("4294967296").unwrap_err(),
+            "must be at most 4294967295"
+        );
+        assert_eq!(
+            parse_compute_hours("48.5").unwrap_err(),
+            "must be a whole number"
+        );
     }
 
     /// Each command without subcommands names its JSON shape with

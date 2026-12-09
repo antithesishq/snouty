@@ -1,10 +1,11 @@
 [workspace]
 members = ["snouty-macros"]
 
-# Both crates inherit this. It is the minor version of the toolchain that
-# rust-toolchain.toml pins, which CI and the release builds use.
+# Both crates inherit this. It is the oldest Rust that builds snouty, which the
+# msrv job in build.yml checks. Raise it whenever the code needs a newer Rust;
+# AGENTS.md says how.
 [workspace.package]
-rust-version = "1.100"
+rust-version = "1.98"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -30,7 +31,7 @@ workspace = true
 
 [package]
 name = "snouty"
-version = "0.11.0"
+version = "0.11.1-rc.1"
 edition = "2024"
 rust-version.workspace = true
 description = "A CLI tool for using the Antithesis API"
@@ -46,7 +47,7 @@ bytesize = "2"
 # tokio-runtime instead of the default async-std. No mmap: cacache uses it only
 # to write small entries, and it pulls in memmap2 0.5 (RUSTSEC-2026-0186).
 cacache = { version = "13", default-features = false, features = ["tokio-runtime"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
 getrandom = "0.4"
@@ -60,7 +61,7 @@ json-patch = "5"
 jsonschema = { version = "0.61", default-features = false }
 log = "0.4"
 open = "5"
-progenitor-client = "0.16.0"
+progenitor-client = "0.17.0"
 reqwest = { version = "0.13.1", default-features = false, features = ["http2", "json", "query", "stream", "rustls-no-provider"] }
 # aws-lc-rs, not ring: ring makes a smaller binary but cannot verify ECDSA
 # P-521 signatures, and some TLS-inspecting corporate proxies sign with a
@@ -75,7 +76,7 @@ tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 serde = { version = "1", features = ["derive"] }
 # The exact-version pin keeps a crates.io build of snouty on the macro
 # crate published for this exact release (the serde/serde_derive pattern).
-snouty-macros = { path = "snouty-macros", version = "=0.11.0" }
+snouty-macros = { path = "snouty-macros", version = "=0.11.1-rc.1" }
 # float_roundtrip makes serde_json's f64 parsing correctly-rounded, so a vtime
 # read out of a JSON number is never off by one ULP (see src/vtime.rs).
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
@@ -85,7 +86,7 @@ zmij = "1"
 indexmap = { version = "2.10.0" }
 # No default features: snouty never caches statements (cache), and does not
 # target wasm (ffi-sqlite-wasm-rs).
-rusqlite = { version = "0.42", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 console = "0.16"
 indicatif = "0.18"
 tempfile = "3"
@@ -110,7 +111,7 @@ inquire = { version = "0.9", default-features = false, features = ["crossterm"] 
 # `config` reads askama.toml, at build time only.
 askama = { version = "0.16.1", default-features = false, features = ["config", "derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
-gix = { version = "0.90", default-features = false, features = ["sha1"] }
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
 
 # See the global_allocator in main.rs.
 [target.'cfg(target_env = "musl")'.dependencies]
@@ -128,7 +129,7 @@ path = "examples/mock_api.rs"
 # through this type before handing it to the generator.
 openapiv3 = "2"
 prettyplease = "0.3.0"
-progenitor = "0.16.0"
+progenitor = "0.17.0"
 quote = "1"
 # Same schemars version progenitor/typify resolve; build.rs hands
 # with_conversion a schemars SchemaObject to map vtime onto crate::vtime::VTime.
@@ -153,7 +154,7 @@ tokio = { version = "1", features = ["test-util"] }
 testscript-rs = { git = "https://github.com/antithesishq/testscript-rs.git", branch = "main" }
 ctor = "1"
 wiremock = "0.6"
-hegeltest = { version = "0.52.0", features = ["static-engine"] }
+hegeltest = { version = "0.54.3", features = ["static-engine"] }
 expectrl = "0.9"
 strip-ansi-escapes = "0.2.1"
 # Waits on a spec command with a deadline (tests/spec.rs).

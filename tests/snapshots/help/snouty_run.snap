@@ -27,10 +27,10 @@ Options:
           A duration is a whole number with an h, m or s unit, or several in
           that order, such as 90s, 5m or 1h30m; a bare number is not permitted
       --max-compute-hours <MAX_COMPUTE_HOURS>
-          Compute hours for the run, setup included, at most 1000. One compute
-          hour is one core running for one hour. The minimum depends on
-          --performance-tier. The server default is 48. Requires tenant version
-          67 or newer
+          Compute hours for the run, setup included. One compute hour is one
+          core running for one hour. The minimum depends on --performance-tier,
+          and the tenant sets the maximum. The server default is 48. Requires
+          tenant version 67 or newer
       --setup-timeout <SETUP_TIMEOUT>
           Fail the run immediately if setup takes longer than this, in whole
           minutes with a unit, such as 10m, from 1m to 30m. The default is 5m.
@@ -90,7 +90,5 @@ Options:
       --verbose
           Log API requests to stderr (authentication tokens redacted)
       --settings <SETTINGS>
-          Path to the snouty settings file (default: ./.snouty.toml; overrides
-          SNOUTY_SETTINGS_PATH)
-      --profile <PROFILE>
-          Settings profile to select (overrides ANTITHESIS_PROFILE)
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

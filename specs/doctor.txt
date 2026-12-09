@@ -157,11 +157,6 @@ stderr '.*could not connect to 127.0.0.1.*'
 [!staging] stderr '✗ .*could not renew the sign-in'
 [!staging] stderr 'NOTE: try again later, or run `snouty login`'
 
-# The next step names the profile of the credential in use, the default one
-# when the selected profile has none.
-[!staging] ! snouty --profile staging doctor
-[!staging] stderr -literal 'NOTE: try again later, or run `snouty login` to sign in again'
-
 # An expired OAuth token whose refresh gets no response means that the
 # tenant is unreachable, so doctor fails the API check.
 [!staging] env ANTITHESIS_BASE_URL=http://127.0.0.1:1
@@ -199,12 +194,12 @@ env ACTIONS_ID_TOKEN_REQUEST_TOKEN=
 [!staging] snouty doctor --json
 [!staging] stdout '"id": "registry",\s*"status": "ok"'
 
-# A base_url in a settings file profile is a base_url too.
+# A base_url in a settings file is a base_url too.
 [!staging] set-env BASE_URL ${ANTITHESIS_BASE_URL}
 [!staging] substitute base_url.toml
 [!staging] env ANTITHESIS_BASE_URL=
 [!staging] env SNOUTY_SETTINGS_PATH=base_url.toml
-[!staging] snouty --verbose --profile proxied doctor
+[!staging] snouty --verbose doctor
 [!staging] stderr 'GET .*/api/version'
 [!staging] ! stderr '/api/v0/registry'
 [!staging] env SNOUTY_SETTINGS_PATH=
@@ -284,8 +279,8 @@ env ACTIONS_ID_TOKEN_REQUEST_TOKEN=
 
 # --- stored username and password ---
 # A username and password that an older `snouty login` stored fails the
-# credentials check. The next step names the profile that holds it. The OAuth
-# probe sends a request, so the base URL points where nothing listens.
+# credentials check. The OAuth probe sends a request, so the base URL points
+# where nothing listens.
 isolate-home stored_password
 substitute ~/.config/snouty/credentials.toml
 env ANTITHESIS_BASE_URL=http://127.0.0.1:1
@@ -298,8 +293,6 @@ stderr -literal 'NOTE: create an API key, then run `snouty login` to replace the
 ! snouty doctor --json
 stdout '"id": "credentials",\s*"status": "error"'
 ! stdout '${FAKE_PASSWORD@R}'
-! snouty --profile prod doctor
-stderr -literal 'NOTE: create an API key, then run `snouty login --profile prod` to replace the username and password'
 
 # Exported variables that hide a stored API key need only an unset.
 isolate-home credential_conflict
@@ -310,10 +303,6 @@ set-env ANTITHESIS_PASSWORD ${FAKE_PASSWORD}
 stderr '^  ✗ snouty no longer accepts a username and password'
 stderr -literal 'NOTE: `unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD` to use the API key in the credentials file'
 ! stderr 'then run .snouty login'
-# A username and password stored for the selected profile comes before the
-# default profile's API key, so the fix also needs a login.
-! snouty --profile prod doctor
-stderr -literal 'NOTE: `unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD`, then run `snouty login --profile prod` or set ANTITHESIS_API_KEY'
 env ANTITHESIS_USERNAME=
 env ANTITHESIS_PASSWORD=
 
@@ -342,23 +331,22 @@ snouty doctor --offline --json
 stdout '"id": "credentials",\s*"kind": "oauth",\s*"status": "ok"'
 ! stdout '${FAKE_ACCESS_TOKEN_A@R}'
 
-# A stored credential hides only its fallbacks, the default profile and a
-# GitHub Actions OIDC token, so doctor does not warn.
+# A stored credential hides only its fallback, a GitHub Actions OIDC token,
+# so doctor does not warn.
 set-env ACTIONS_ID_TOKEN_REQUEST_URL http://127.0.0.1:1/token
 set-env ACTIONS_ID_TOKEN_REQUEST_TOKEN ${FAKE_OIDC_REQUEST_TOKEN}
-snouty --profile prod doctor --offline
+snouty doctor --offline
 stderr '^  ✓ OAuth credentials used$'
-stderr 'read from the `prod` profile'
 ! stderr '⚠ .*credential'
 env ACTIONS_ID_TOKEN_REQUEST_URL=
 env ACTIONS_ID_TOKEN_REQUEST_TOKEN=
 
 # An exported API key hides the stored credential, so doctor warns.
 set-env ANTITHESIS_API_KEY ${FAKE_API_KEY_A}
-snouty --profile prod doctor --offline
+snouty doctor --offline
 stderr '⚠ the environment hides a stored credential'
-stderr -literal '`unset ANTITHESIS_API_KEY` to use the OAuth credentials in the `prod` profile'
-snouty --profile prod doctor --offline --json
+stderr -literal '`unset ANTITHESIS_API_KEY` to use the OAuth credentials in the credentials file'
+snouty doctor --offline --json
 stdout '"id": "credential_sources",\s*"status": "warn"'
 env ANTITHESIS_API_KEY=
 
@@ -442,27 +430,16 @@ stdout '"id": "docker_version",\s*"status": "ok"'
 -- registry_cfg/snouty/settings.toml --
 registry = "proxy.example.com/testtenant"
 -- base_url.toml --
-[profile.proxied]
 base_url = "${BASE_URL}"
 -- credential_conflict/.config/snouty/credentials.toml --
 [default]
 type = "ApiKey"
 api_key = "${FAKE_API_KEY_A}"
 
-[profile.prod]
-type = "Password"
-username = "prod-user"
-password = "${FAKE_PASSWORD}"
-
 -- stored_password/.config/snouty/credentials.toml --
 [default]
 type = "Password"
 username = "storeduser"
-password = "${FAKE_PASSWORD}"
-
-[profile.prod]
-type = "Password"
-username = "prod-user"
 password = "${FAKE_PASSWORD}"
 
 -- empty_api_key/.config/snouty/credentials.toml --
@@ -474,10 +451,6 @@ api_key = ""
 [default]
 type = "OAuth"
 antithesis_token = "${FAKE_ACCESS_TOKEN_A}"
-
-[profile.prod]
-type = "OAuth"
-antithesis_token = "${FAKE_ACCESS_TOKEN_B}"
 
 -- expired_oauth/.config/snouty/credentials.toml --
 [default]

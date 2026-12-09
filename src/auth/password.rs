@@ -3,8 +3,6 @@
 
 use color_eyre::{Section, eyre::Report};
 
-use super::login_command;
-
 pub(crate) const USERNAME_VAR_NAME: &str = "ANTITHESIS_USERNAME";
 pub(crate) const PASSWORD_VAR_NAME: &str = "ANTITHESIS_PASSWORD";
 
@@ -12,10 +10,9 @@ pub(crate) const PASSWORD_VAR_NAME: &str = "ANTITHESIS_PASSWORD";
 /// refuses.
 #[derive(Debug)]
 pub(crate) enum UnsupportedPassword {
-    /// From the environment. The fix names the selected profile, `profile`.
-    Environment { profile: Option<String> },
-    /// An older snouty stored it for `profile`.
-    Stored { profile: Option<String> },
+    Environment,
+    /// An older snouty stored it.
+    Stored,
 }
 
 impl UnsupportedPassword {
@@ -27,17 +24,15 @@ impl UnsupportedPassword {
             .suggestion(suggestion)
     }
 
-    pub(crate) fn suggestion(&self) -> String {
+    pub(crate) fn suggestion(&self) -> &'static str {
         match self {
-            Self::Environment { profile } => format!(
-                "`unset {USERNAME_VAR_NAME} {PASSWORD_VAR_NAME}`, then run {} or set \
-                 ANTITHESIS_API_KEY",
-                login_command(profile.as_deref())
-            ),
-            Self::Stored { profile } => format!(
-                "create an API key, then run {} to replace the username and password",
-                login_command(profile.as_deref())
-            ),
+            Self::Environment => {
+                "`unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD`, then run `snouty login` or set \
+                 ANTITHESIS_API_KEY"
+            }
+            Self::Stored => {
+                "create an API key, then run `snouty login` to replace the username and password"
+            }
         }
     }
 }
@@ -45,12 +40,12 @@ impl UnsupportedPassword {
 impl std::fmt::Display for UnsupportedPassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Environment { .. } => write!(
+            Self::Environment => write!(
                 f,
                 "snouty no longer accepts a username and password from \
                  {USERNAME_VAR_NAME} and {PASSWORD_VAR_NAME}"
             ),
-            Self::Stored { .. } => {
+            Self::Stored => {
                 f.write_str("snouty no longer accepts the stored username and password")
             }
         }

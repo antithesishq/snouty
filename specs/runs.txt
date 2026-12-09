@@ -74,20 +74,15 @@ env ANTITHESIS_TENANT=testtenant
 ! snouty runs
 stderr 'snouty no longer accepts a username and password'
 stderr -literal 'Suggestion: `unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD`, then run `snouty login` or set ANTITHESIS_API_KEY'
-! snouty --profile prod runs
-stderr -literal 'then run `snouty login --profile prod` or set ANTITHESIS_API_KEY'
 env ANTITHESIS_USERNAME=
 env ANTITHESIS_PASSWORD=
 
-# A stored username and password names the login that replaces it, for the
-# profile that holds it.
+# A stored username and password names the login that replaces it.
 isolate-home stored_password
 substitute ~/.config/snouty/credentials.toml
 ! snouty runs
 stderr 'snouty no longer accepts the stored username and password'
 stderr -literal 'Suggestion: create an API key, then run `snouty login` to replace the username and password'
-! snouty --profile prod runs
-stderr -literal 'Suggestion: create an API key, then run `snouty login --profile prod` to replace the username and password'
 
 # On success, the command fetches all pages via next_cursor and prints a table
 # with relative timestamps and short status words.
@@ -1333,10 +1328,6 @@ refresh_token = "${FAKE_REFRESH_TOKEN_A}"
 
 -- stored_password/.config/snouty/credentials.toml --
 [default]
-type = "Password"
-username = "${FAKE_USERNAME}"
-password = "${FAKE_PASSWORD}"
-[profile.prod]
 type = "Password"
 username = "${FAKE_USERNAME}"
 password = "${FAKE_PASSWORD}"

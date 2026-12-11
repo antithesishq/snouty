@@ -101,6 +101,8 @@ from typing import TypeVar
 import pexpect
 import pyte
 
+_T = TypeVar("_T")
+
 # A syntactically-valid but nonexistent run id, for clean-error stories.
 UNKNOWN_RUN = "ffffffffffffffffffffffffffffffff-54-5"
 # A run ID that only the `debug-bad-duration` story names, so that the guard
@@ -200,6 +202,33 @@ def _no_ambient_antithesis_env() -> dict[str, None]:
     return {k: None for k in os.environ if k.startswith("ANTITHESIS_")}
 
 
+# What snouty prints when the Antithesis API rate-limits a call that snouty's
+# own retries could not get through.
+RATE_LIMIT_MESSAGE = "you exceeded the Antithesis API rate limit"
+# The least wait after a rate limit. It doubles on each further rate limit of
+# the same command, up to RATE_LIMIT_MAX_BACKOFF.
+RATE_LIMIT_BACKOFF = 30.0
+RATE_LIMIT_MAX_BACKOFF = 600.0
+# How long one command can stay rate-limited, from its first rate limit,
+# before the whole gallery stops: a limit that never lifts means something
+# else is wrong.
+RATE_LIMIT_MAX_WAIT = 3600.0
+
+
+def rate_limit_wait(result: Result, attempt: int) -> float | None:
+    """How many seconds to wait before re-running the command of `result`, or
+    None when the API did not rate-limit it. The wait backs off from
+    RATE_LIMIT_BACKOFF by `attempt`, which counts from 1, and is never shorter
+    than the server's Retry-After, which snouty prints as `retry after 30s
+    (<time>)`."""
+    text = result.combined
+    if RATE_LIMIT_MESSAGE not in " ".join(text.split()):
+        return None
+    backoff = min(RATE_LIMIT_BACKOFF * 2 ** (attempt - 1), RATE_LIMIT_MAX_BACKOFF)
+    m = re.search(r"retry\s+after\s+(\d+)s", text)
+    return max(backoff, float(m.group(1))) if m else backoff
+
+
 class Snouty:
     """Shells out to the snouty binary. The gallery is a black-box test of the
     CLI, so we never reach into snouty's internals — we run it and read what a
@@ -223,6 +252,14 @@ class Snouty:
         # end the long ones, such as a `runs stream` in the background.
         self._children: set[pexpect.spawn | subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
+        # While the API rate-limits the gallery, no command starts before
+        # `_resume_at` (a time.monotonic() value), in any thread. Once one
+        # command has been rate-limited for RATE_LIMIT_MAX_WAIT, `_gave_up`
+        # stops every thread that waits or starts a command.
+        self._resume_at = 0.0
+        self._rate_limit_lock = threading.Lock()
+        self._gave_up = threading.Event()
+        self._gave_up_reason = ""
 
     def cleanup(self) -> None:
         shutil.rmtree(self._shim, ignore_errors=True)
@@ -258,6 +295,47 @@ class Snouty:
                 env[key] = value
         return env
 
+    def respecting_rate_limit(
+        self,
+        args: list[str],
+        call: Callable[[], _T],
+        result_of: Callable[[_T], Result],
+    ) -> _T:
+        """Return `call()`, re-run until the API stops rate-limiting it.
+        `result_of` reads the capture's Result. A rate limit makes every
+        thread wait before its next command, so the gallery slows down for
+        the server, instead of failing or skipping a story."""
+        first_limit: float | None = None
+        attempt = 0
+        while True:
+            with self._rate_limit_lock:
+                delay = self._resume_at - time.monotonic()
+            if self._gave_up.is_set() or (delay > 0 and self._gave_up.wait(delay)):
+                raise GalleryError(self._gave_up_reason)
+            if delay > 0:
+                continue
+            out = call()
+            attempt += 1
+            wait = rate_limit_wait(result_of(out), attempt)
+            if wait is None:
+                return out
+            command = shlex.join(["snouty", *args])
+            now = time.monotonic()
+            first_limit = now if first_limit is None else first_limit
+            if now + wait - first_limit > RATE_LIMIT_MAX_WAIT:
+                self._gave_up_reason = (
+                    f"the API rate-limited `{command}` for more than "
+                    f"{RATE_LIMIT_MAX_WAIT / 60:.0f} minutes"
+                )
+                self._gave_up.set()
+                raise GalleryError(self._gave_up_reason)
+            print(
+                f"  rate-limited: waiting {wait:.0f}s, then re-running `{command}`",
+                file=sys.stderr,
+            )
+            with self._rate_limit_lock:
+                self._resume_at = max(self._resume_at, time.monotonic() + wait)
+
     def run(
         self,
         args: list[str],
@@ -266,12 +344,32 @@ class Snouty:
         pipe: bool = False,
         timeout: float | None = None,
         cwd: Path | None = None,
+        wait_out_rate_limit: bool = True,
     ) -> Result:
         """Run snouty on a terminal, or on pipes for `--json` or with `pipe`.
         A `pipe` run without `--json` sends stderr into the stdout pipe, so the
         lines keep the order that a log file would show. When `timeout`
         seconds elapse, the method kills snouty and returns the output that
-        arrived before."""
+        arrived before. A command that the API rate-limits runs again after
+        the wait (see `respecting_rate_limit`), unless `wait_out_rate_limit`
+        is False: cleanup runs once, even after the gallery gave up."""
+        if not wait_out_rate_limit:
+            return self._run_once(args, env, stdin, pipe, timeout, cwd)
+        return self.respecting_rate_limit(
+            args,
+            lambda: self._run_once(args, env, stdin, pipe, timeout, cwd),
+            lambda result: result,
+        )
+
+    def _run_once(
+        self,
+        args: list[str],
+        env: dict[str, str | None] | None,
+        stdin: str | None,
+        pipe: bool,
+        timeout: float | None,
+        cwd: Path | None,
+    ) -> Result:
         if "--json" not in args and not pipe:
             screen = pyte.HistoryScreen(TTY_COLS, TTY_ROWS, history=sys.maxsize)
             # A shell pipes `stdin` to snouty, as a heredoc does, so stdin is a
@@ -1662,7 +1760,7 @@ def gallery_run(sn: Snouty, reuse: bool) -> GalleryRun:
 def abandon_run(sn: Snouty, run: str) -> None:
     """Cancel `run`, which the gallery launched and can no longer use, and kill
     the snouty children that follow it."""
-    cancel = sn.run(["--json", "runs", "cancel", run])
+    cancel = sn.run(["--json", "runs", "cancel", run], wait_out_rate_limit=False)
     if cancel.ok:
         print(f"  cancelled gallery run {run}", file=sys.stderr)
     else:
@@ -1830,9 +1928,6 @@ def property_id_named(rows: list[dict], name: str) -> str:
     """The ID of the property whose name contains `name`, or "". A grouped
     property's name can carry a `<group>: ` prefix."""
     return next((r.get("id") or "" for r in rows if name in r.get("name", "")), "")
-
-
-_T = TypeVar("_T")
 
 
 def in_background(work: Callable[[], _T]) -> Future[_T]:
@@ -2116,8 +2211,8 @@ def all_created_after(ts: str):
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         rows = sr.rows or []
         lo = datetime.fromisoformat(ts)
-        bad = [r for r in rows if datetime.fromisoformat(r["created_at"]) < lo]
-        return (bool(rows) and not bad, f"{len(rows)} rows, all >= {ts}")
+        bad = [r for r in rows if datetime.fromisoformat(r["created_at"]) <= lo]
+        return (bool(rows) and not bad, f"{len(rows)} rows, all > {ts}")
 
     return chk
 
@@ -2151,11 +2246,11 @@ def expect_message(*needles: str):
     return chk
 
 
-def caret_under(query: str, segment: str):
+def caret_under(query: str, segment: str, token: str):
     """The rejection prints `query` on a line of its own, and the caret line
-    right under it points into `segment`, the part of the query that fails."""
-    start = query.index(segment)
-    end = start + len(segment)
+    right under it points into `token`, the part of `segment` that is wrong."""
+    start = query.index(segment) + segment.index(token)
+    end = start + len(token) - 1
 
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         lines = sr.result.combined.splitlines()
@@ -2170,7 +2265,7 @@ def caret_under(query: str, segment: str):
             ok = start <= col <= end
             return (
                 ok,
-                f"caret at query column {col}, failing segment spans {start}..{end}",
+                f"caret at query column {col}, {token!r} spans {start}..{end}",
             )
         return (False, "the query is not on a line of its own")
 
@@ -2909,7 +3004,8 @@ def _reachable_doctor_env() -> dict[str, str | None]:
 
 # A long query whose third verb names an invalid field, so the server's caret lands
 # in the middle of the query rather than at its start.
-INVALID_QUERY_SEGMENT = 'not_matches({host: "setup"})'
+INVALID_QUERY_FIELD = "host"
+INVALID_QUERY_SEGMENT = f'not_matches({{{INVALID_QUERY_FIELD}: "setup"}})'
 # Short enough that the query, indented under the error, fits on one line of
 # the gallery's TTY_COLS terminal: a wrapped query moves the caret's column.
 INVALID_QUERY = (
@@ -3001,8 +3097,8 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
         Story(
             "runs-list--created-after",
             "What runs have we kicked off recently?",
-            "I want runs created on or after a given date.",
-            f"Non-empty, and every row was created at/after {d.created_after}.",
+            "I want the runs created after a given time.",
+            f"Non-empty, and every row was created after {d.created_after}.",
             ["runs", "list", "--created-after", d.created_after],
             all_created_after(d.created_after),
         ),
@@ -3395,7 +3491,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "reason naming the valid fields. It must be clear the query (not snouty) "
             "is the problem.",
             ["runs", "search", d.success, INVALID_QUERY, "--check"],
-            caret_under(INVALID_QUERY, INVALID_QUERY_SEGMENT),
+            caret_under(INVALID_QUERY, INVALID_QUERY_SEGMENT, INVALID_QUERY_FIELD),
             json_capable=False,
             expect_ok=False,
         ),
@@ -4188,23 +4284,7 @@ def build_final_stories(x: GalleryRun, f: FinalCaptures) -> list[Story]:
             ["runs", "modules", x.run, "--detail"],
             non_empty_table,
         ),
-        _help_story(
-            "help-runs-modules",
-            "Learn how to check a run's instrumentation",
-            "I want the help to tell me what each column means, which module IDs I can predict "
-            "from my build, and why a module can be missing.",
-            ["runs", "modules"],
-            ["runs", "modules", x.run, "--detail"],
-            align=(
-                "MODULE",
-                "NAME",
-                "CONTAINER",
-                "PROGRAM",
-                "LANG",
-                "LOCATIONS",
-                "SYMBOLS",
-            ),
-        ),
+        modules_help_story(x.run),
         Story(
             "runs-stream-run-final",
             "Stream my run after it finished",
@@ -4352,6 +4432,21 @@ def _help_story(
         samples=samples,
         align_tokens=align,
         expect_ok=expect_ok,
+    )
+
+
+def modules_help_story(run: str | None) -> Story:
+    """The help story of `runs modules`. With no `run`, as under `--no-run`,
+    it shows the help page alone."""
+    columns = ("MODULE", "NAME", "CONTAINER", "PROGRAM", "LANG", "LOCATIONS", "SYMBOLS")
+    return _help_story(
+        "help-runs-modules",
+        "Learn how to check a run's instrumentation",
+        "I want the help to tell me what each column means, which module IDs I can "
+        "predict from my build, and why a module can be missing.",
+        ["runs", "modules"],
+        ["runs", "modules", run, "--detail"] if run else None,
+        align=columns if run else (),
     )
 
 
@@ -5945,8 +6040,10 @@ def run_tty_story(sn: Snouty, story: Story) -> StoryRun:
                 **(story.env or {}),
             }
         )
-        result, frames, cast = drive_tty(
-            sn.binary, story.args, env, story.dialogue or ()
+        result, frames, cast = sn.respecting_rate_limit(
+            story.args,
+            lambda: drive_tty(sn.binary, story.args, env, story.dialogue or ()),
+            lambda captured: captured[0],
         )
 
         captured: list[tuple[str, str | None]] = []
@@ -6144,6 +6241,8 @@ def main() -> int:
     )
     validate_slugs = {s.slug for s in build_validate_stories(None)}
     offline_slugs = {s.slug for s in build_offline_stories()}
+    if not args.run:
+        offline_slugs.add(modules_help_story(None).slug)
     need_ready = any(selected(s) for s in ready_slugs)
     need_final = any(selected(s) for s in final_slugs)
     need_run = need_ready or need_final or any(selected(s) for s in launch_slugs)
@@ -6248,6 +6347,8 @@ def main() -> int:
         # so they always run.
         regular += build_offline_stories()
         regular += mcp_stories
+        if run is None:
+            regular.append(modules_help_story(None))
         regular = [s for s in regular if selected(s.slug)]
 
         # Capture concurrently (subprocess + API roundtrips dominate), preserving

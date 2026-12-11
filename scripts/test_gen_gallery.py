@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -834,6 +835,136 @@ class PropertyExamplesCheck(unittest.TestCase):
         line = f"  snouty runs logs {self.RUN} 1 2\n"
         passed, detail = self.check("\n" + line + line)
         self.assertFalse(passed, detail)
+
+
+class GalleryStoryChecks(unittest.TestCase):
+    def story(self, slug, d=None):
+        stories = gallery.build_stories(d or gallery.Discovery(success="run-1"))
+        return next(s for s in stories if s.slug == slug)
+
+    def check(self, story, stdout, rows=None, returncode=0):
+        result = gallery.Result(story.args, stdout, "", returncode)
+        run = gallery.StoryRun(story, result, rows)
+        return story.check(run, gallery.Registry())
+
+    def test_caret_must_point_at_the_bad_field(self):
+        story = self.story("runs-search-check-invalid")
+        query = gallery.INVALID_QUERY
+        field = query.index(gallery.INVALID_QUERY_FIELD)
+        segment_end = query.index(gallery.INVALID_QUERY_SEGMENT) + len(
+            gallery.INVALID_QUERY_SEGMENT
+        )
+        for col, ok in ((field, True), (field + 3, True), (segment_end - 1, False)):
+            with self.subTest(col=col):
+                output = f"  {query}\n  {' ' * col}^\ninvalid not_matches"
+                self.assertEqual(self.check(story, output, returncode=1)[0], ok)
+
+    def test_created_after_leaves_out_a_run_at_the_boundary(self):
+        ts = "2026-11-24T22:21:12+00:00"
+        d = gallery.Discovery(success="run-1", created_after=ts)
+        story = self.story("runs-list--created-after", d)
+        later = {"created_at": "2026-11-24T22:21:13+00:00"}
+        self.assertTrue(self.check(story, "", rows=[later])[0])
+        self.assertFalse(self.check(story, "", rows=[later, {"created_at": ts}])[0])
+
+    def test_modules_help_story_without_a_run_shows_only_the_help(self):
+        story = gallery.modules_help_story(None)
+        self.assertEqual(story.slug, "help-runs-modules")
+        self.assertEqual(story.args, [])
+        self.assertEqual(story.align_tokens, ())
+        self.assertIn("run-1", gallery.modules_help_story("run-1").args)
+
+
+class RateLimit(unittest.TestCase):
+    LIMITED = (
+        "Error: you exceeded the Antithesis API rate limit\n\n"
+        'Note: {"statusCode":429}\n'
+    )
+
+    def setUp(self):
+        self.snouty = gallery.Snouty(Path(sys.executable))
+        self.addCleanup(self.snouty.cleanup)
+
+    def result(self, stderr, returncode=1):
+        return gallery.Result(["runs", "list"], "", stderr, returncode)
+
+    def test_wait_reads_the_retry_after_that_snouty_prints(self):
+        stderr = (
+            self.LIMITED + "Suggestion: retry after 42s (2026-12-09T10:00:00Z) to "
+            "respect the server's rate limit\n"
+        )
+        self.assertEqual(gallery.rate_limit_wait(self.result(stderr), 1), 42.0)
+
+    def test_wait_is_never_shorter_than_the_backoff(self):
+        stderr = self.LIMITED + "Suggestion: retry after 0s (2026-12-09T10:00:00Z)\n"
+        wait = gallery.rate_limit_wait(self.result(stderr), 2)
+        self.assertEqual(wait, 2 * gallery.RATE_LIMIT_BACKOFF)
+
+    def test_wait_backs_off_without_a_retry_after(self):
+        limited = self.result(self.LIMITED)
+        waits = [gallery.rate_limit_wait(limited, n) for n in (1, 2, 3, 10)]
+        backoff = gallery.RATE_LIMIT_BACKOFF
+        self.assertEqual(waits, [backoff, 2 * backoff, 4 * backoff, 600.0])
+
+    def test_wait_finds_a_message_that_the_terminal_wrapped(self):
+        wrapped = "Error: you exceeded the Antithesis API rate\nlimit\n"
+        self.assertIsNotNone(gallery.rate_limit_wait(self.result(wrapped), 1))
+
+    def test_no_wait_without_a_rate_limit(self):
+        for stderr in ("Error: bad config\n", ""):
+            with self.subTest(stderr=stderr):
+                self.assertIsNone(gallery.rate_limit_wait(self.result(stderr), 1))
+
+    def test_a_rate_limited_command_runs_again_after_the_wait(self):
+        outcomes = [self.result(self.LIMITED), self.result("", 0)]
+        calls = []
+
+        def call():
+            calls.append(time.monotonic())
+            return outcomes[len(calls) - 1]
+
+        with mock.patch.object(gallery, "RATE_LIMIT_BACKOFF", 0.05):
+            result = self.snouty.respecting_rate_limit(["runs"], call, lambda r: r)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(calls[1] - calls[0], 0.05)
+
+    def test_a_limit_that_never_lifts_stops_the_gallery(self):
+        limited = self.result(self.LIMITED)
+        with (
+            mock.patch.object(gallery, "RATE_LIMIT_BACKOFF", 0.01),
+            mock.patch.object(gallery, "RATE_LIMIT_MAX_WAIT", 0.05),
+        ):
+            with self.assertRaises(gallery.GalleryError):
+                self.snouty.respecting_rate_limit(
+                    ["runs"], lambda: limited, lambda r: r
+                )
+        # Once one command gives up, every other command stops before it runs.
+        calls = []
+        with self.assertRaises(gallery.GalleryError):
+            self.snouty.respecting_rate_limit(
+                ["runs", "list"], lambda: calls.append(1), lambda r: r
+            )
+        self.assertEqual(calls, [])
+
+    def test_a_waiting_command_stops_when_another_gives_up(self):
+        self.snouty._resume_at = time.monotonic() + 60
+        threading.Timer(0.05, self.snouty._gave_up.set).start()
+        started = time.monotonic()
+        with self.assertRaises(gallery.GalleryError):
+            self.snouty.respecting_rate_limit(["runs"], lambda: None, lambda r: r)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_the_cancel_of_an_abandoned_run_is_sent_after_giving_up(self):
+        self.snouty._gave_up.set()
+        cancelled = gallery.Result(["runs", "cancel"], "{}", "", 0)
+        with mock.patch.object(
+            self.snouty, "_run_once", return_value=cancelled
+        ) as run_once:
+            gallery.abandon_run(self.snouty, "run-1")
+        self.assertEqual(
+            run_once.call_args.args[0], ["--json", "runs", "cancel", "run-1"]
+        )
 
 
 if __name__ == "__main__":

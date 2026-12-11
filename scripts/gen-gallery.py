@@ -4200,7 +4200,7 @@ def listed_run_slugs() -> tuple[list[str], list[str], list[str]]:
 # Help stories: render each command's `--help` next to its default output, with
 # rubrics that ask whether the help is informative, clear, concise, consistent,
 # and aligned with what the command actually prints. Commands that mutate state
-# (launch, debug, validate, update) or need an interactive arg (completions) are
+# (launch, debug, validate, update, plugin install) or need an interactive arg (completions) are
 # help-only — `args=[]` so nothing is executed.
 # ---------------------------------------------------------------------------
 
@@ -4501,7 +4501,29 @@ def build_help_stories(d: Discovery) -> list[Story]:
             ["version"],
             ["version"],
         ),
+        _help_story(
+            "help-plugin-version",
+            "Find the latest plugin version",
+            "I run `snouty plugin version --help` to learn how to check whether my "
+            "Antithesis plugin is up to date.",
+            ["plugin", "version"],
+            ["plugin", "version"],
+        ),
         # -- help-only (mutating / interactive) -----------------------------
+        _help_story(
+            "help-plugin",
+            "Understand the plugin command group",
+            "I run `snouty plugin --help` to learn how to get the Antithesis plugin "
+            "for my AI agent, and which GitHub settings snouty reads.",
+            ["plugin"],
+        ),
+        _help_story(
+            "help-plugin-install",
+            "Install or update the plugin",
+            "I run `snouty plugin install --help` to learn where the plugin goes, and "
+            "what happens to a copy that I changed.",
+            ["plugin", "install"],
+        ),
         _help_story(
             "help-launch",
             "Understand how to launch a run",

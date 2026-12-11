@@ -1,0 +1,9 @@
+Print the latest version of the Antithesis plugin
+
+The update channel decides what "latest" means: `stable` (the default) is the latest release, and `unstable` also considers pre-releases. Set the channel with the `update_channel` setting (or SNOUTY_UPDATE_CHANNEL), and override it for one run with {{ t("--channel")? }}.
+
+Compare the version with the version of the installed plugin, and run `{{ t("plugin install")? }}` to update it.
+
+Examples:
+  {{ t("snouty plugin version")? }}
+  {{ t("snouty plugin version --channel unstable")? }}

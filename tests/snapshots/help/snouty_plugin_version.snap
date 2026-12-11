@@ -1,0 +1,40 @@
+---
+source: tests/help_snapshots.rs
+---
+Print the latest version of the Antithesis plugin
+
+The update channel decides what "latest" means: `stable` (the default) is the
+latest release, and `unstable` also considers pre-releases. Set the channel with
+the `update_channel` setting (or SNOUTY_UPDATE_CHANNEL), and override it for one
+run with --channel.
+
+Compare the version with the version of the installed plugin, and run
+`plugin install` to update it.
+
+Examples:
+  snouty plugin version
+  snouty plugin version --channel unstable
+
+Usage: snouty plugin version [OPTIONS]
+
+Options:
+      --channel <CHANNEL>
+          Update channel to use, overriding the `update_channel` setting
+
+          Possible values:
+          - stable:   Install the latest release
+          - unstable: Also consider pre-releases, but prefer the latest release
+            when it is newer
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Print one JSON object
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

@@ -1,0 +1,42 @@
+---
+source: tests/help_snapshots.rs
+---
+Find and install the Antithesis plugin for AI agents
+
+The Antithesis plugin gives an AI agent the skills to write workloads, launch
+runs, and triage and debug them. snouty installs it from the GitHub releases of
+antithesishq/antithesis-plugin.
+
+`plugin version` prints the latest version. `plugin install` installs or updates
+the plugin in a directory that you choose.
+
+snouty reads GH_HOST, and GH_TOKEN or GITHUB_TOKEN, as the GitHub CLI does:
+GH_HOST names the GitHub host to use, and the token raises GitHub's rate limit.
+For a GH_HOST other than github.com, the token variables are GH_ENTERPRISE_TOKEN
+and GITHUB_ENTERPRISE_TOKEN.
+
+Examples:
+  snouty plugin version
+  snouty plugin install --target ~/agent-plugins
+
+Usage: snouty plugin [OPTIONS] <COMMAND>
+
+Commands:
+  version  Print the latest version of the Antithesis plugin
+  install  Install or update the Antithesis plugin in a directory
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Output JSON where supported (NDJSON for list/stream commands, pretty
+          JSON otherwise)
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

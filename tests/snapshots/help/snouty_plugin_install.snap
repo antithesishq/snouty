@@ -1,0 +1,61 @@
+---
+source: tests/help_snapshots.rs
+---
+Install or update the Antithesis plugin in a directory
+
+snouty puts the plugin in the `antithesis` subdirectory of --target, and creates
+--target when it does not exist. Choose the directory that your agent loads
+plugins or skills from. snouty checks each file against the SHA-256 that the
+release lists.
+
+Pass a version to install a specific release instead of the latest, including
+pre-releases. Without a version, the update channel decides what "latest" means,
+as in `plugin version`.
+
+When the `antithesis` subdirectory exists, snouty replaces it only when it holds
+exactly the files of a release of the plugin. Otherwise, snouty lists the files
+that are modified, added or removed, and changes nothing. Use --force to replace
+the subdirectory anyway, and lose the changes.
+
+Restart your agent to load the new plugin.
+
+Examples:
+  snouty plugin install --target ~/agent-plugins
+  snouty plugin install --target ./plugins 0.4.0
+
+Usage: snouty plugin install [OPTIONS] --target <TARGET> [VERSION]
+
+Arguments:
+  [VERSION]
+          Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest
+          release
+
+Options:
+      --target <TARGET>
+          The directory to install the plugin in, as its `antithesis`
+          subdirectory
+
+      --force
+          Replace the `antithesis` subdirectory even when it is not an unchanged
+          release of the plugin
+
+      --channel <CHANNEL>
+          Update channel to use, overriding the `update_channel` setting
+
+          Possible values:
+          - stable:   Install the latest release
+          - unstable: Also consider pre-releases, but prefer the latest release
+            when it is newer
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Print one JSON object
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

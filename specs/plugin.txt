@@ -1,0 +1,34 @@
+# snouty plugin
+#
+# The arguments of `plugin version` and `plugin install`. GH_HOST points at a
+# closed port, so a case that reaches GitHub fails fast.
+
+env GH_HOST=127.0.0.1:9
+
+# install needs a target directory.
+! snouty plugin install
+stderr '--target'
+
+# A version that is not semver fails before any request.
+! snouty plugin install --target plugins not-a-version
+stderr 'invalid value .not-a-version.'
+
+# A version and a channel conflict.
+! snouty plugin install --target plugins 0.4.0 --channel unstable
+stderr 'cannot be used with'
+
+# --channel only accepts stable and unstable.
+! snouty plugin version --channel nightly
+stderr 'invalid value'
+
+# A request goes to the GH_HOST API, and its failure is an error.
+! snouty plugin version
+stderr '127.0.0.1:9/api/v3/'
+
+# An existing antithesis directory that is not a plugin is refused, before
+# any request, and kept.
+mkdir plugins/antithesis
+! snouty plugin install --target plugins
+stderr 'is not an antithesis plugin'
+stderr -literal 'Suggestion: re-run with --force to replace it anyway'
+exists plugins/antithesis

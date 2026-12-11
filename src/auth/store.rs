@@ -11,7 +11,10 @@ use keyring_core::Entry;
 use log::warn;
 use serde::{Deserialize, Serialize};
 
-use super::{AuthenticationInfo, RefreshableOAuthToken, claims::try_get_expiry_from_token};
+use super::{
+    AuthenticationInfo, RefreshableOAuthToken, UnsupportedPassword,
+    claims::try_get_expiry_from_token,
+};
 use crate::{
     known_path::read_to_string_if_file_exists,
     settings::{back_up_unparsable_file, global_settings_dir, mkdir, write_atomically},
@@ -39,8 +42,10 @@ impl CredentialStore {
                     return Ok(None);
                 };
                 match entry.get_password() {
-                    Ok(json) => match serde_json::from_str(&json) {
-                        Ok(deserialized) => Ok(deserialized),
+                    Ok(json) => match serde_json::from_str::<Option<StoredCredentials>>(&json) {
+                        Ok(deserialized) => {
+                            deserialized.map(StoredCredentials::current).transpose()
+                        }
                         Err(err) => {
                             warn!(
                                 "Deserialization of the value in the keychain failed with error {err:#}"
@@ -59,7 +64,10 @@ impl CredentialStore {
                 let Some(contents) = read_to_string_if_file_exists(path)? else {
                     return Ok(None);
                 };
-                Ok(parse_credentials_file_toml(&contents, path)?.default)
+                parse_credentials_file_toml(&contents, path)?
+                    .default
+                    .map(StoredCredentials::current)
+                    .transpose()
             }
         }
     }
@@ -75,9 +83,12 @@ impl CredentialStore {
     }
 
     pub(super) fn resolve(self) -> Result<Option<Tagged<AuthenticationInfo, Self>>> {
-        Ok(self
-            .load()?
-            .map(|found| found.convert_to_authentication_info(&self).with_tag(self)))
+        let Some(found) = self.load()? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            found.convert_to_authentication_info(&self).with_tag(self),
+        ))
     }
 
     /// The credentials file, or `None` when the global settings dir is
@@ -103,10 +114,34 @@ pub(crate) enum PersistableCredentials {
         antithesis_token: String,
         refresh_token: Option<String>,
     },
-    Password {
-        username: String,
-        password: String,
-    },
+}
+
+/// What a store holds: a credential that `snouty login` writes, or a username
+/// and password that an older snouty stored. snouty refuses the username and
+/// password, and `snouty login` replaces it.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredCredentials {
+    Current(PersistableCredentials),
+    Legacy(LegacyCredentials),
+}
+
+/// snouty does not read the fields of a stored username and password.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum LegacyCredentials {
+    Password {},
+}
+
+impl StoredCredentials {
+    fn current(self) -> Result<PersistableCredentials> {
+        match self {
+            Self::Current(credentials) => Ok(credentials),
+            Self::Legacy(LegacyCredentials::Password {}) => {
+                Err(UnsupportedPassword::Stored.into_report())
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for PersistableCredentials {
@@ -123,11 +158,6 @@ impl std::fmt::Debug for PersistableCredentials {
                 .field("antithesis_token", &"[REDACTED]")
                 .field("refresh_token", &"[REDACTED]")
                 .field("expiry", &try_get_expiry_from_token(antithesis_token))
-                .finish(),
-            Self::Password { username, .. } => f
-                .debug_struct("Password")
-                .field("username", username)
-                .field("password", &"[REDACTED]")
                 .finish(),
         }
     }
@@ -147,10 +177,6 @@ impl PersistableCredentials {
             } => AuthenticationInfo::ApiKey {
                 api_key: api_key.clone(),
             },
-            Self::Password { username, password } => AuthenticationInfo::Password {
-                username: username.clone(),
-                password: password.clone(),
-            },
         }
     }
 
@@ -167,9 +193,6 @@ impl PersistableCredentials {
                 antithesis_token,
                 refresh_token,
             )),
-            Self::Password { username, password } => {
-                AuthenticationInfo::Password { username, password }
-            }
         }
     }
 }
@@ -264,7 +287,7 @@ fn persist_to_file(credentials: PersistableCredentials, path: &Path) -> Result<(
             Ok::<_, color_eyre::Report>(CredentialsFile::default())
         })?,
     };
-    file.default = Some(credentials);
+    file.default = Some(StoredCredentials::Current(credentials));
     write_atomically(path, toml::to_string_pretty(&file)?.as_bytes())
 }
 
@@ -290,7 +313,7 @@ fn parse_credentials_file_toml(contents: &str, path: &Path) -> Result<Credential
 /// loses no secret that the user can still read.
 #[derive(Default, Serialize, Deserialize)]
 struct CredentialsFile {
-    default: Option<PersistableCredentials>,
+    default: Option<StoredCredentials>,
     #[serde(flatten)]
     other: toml::Table,
 }

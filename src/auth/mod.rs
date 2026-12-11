@@ -9,7 +9,6 @@ mod oidc;
 mod password;
 mod store;
 
-use base64::{Engine, prelude::BASE64_STANDARD};
 use color_eyre::{
     Section,
     eyre::{Context, OptionExt, Result, eyre},
@@ -22,18 +21,14 @@ use crate::{
     tag::{Tag, Tagged},
 };
 
-pub(crate) use api_key::{API_KEY_VAR_NAME, is_blank_api_key};
+pub(crate) use api_key::{API_KEY_VAR_NAME, REPLACE_STORED_CREDENTIAL, is_blank_api_key};
 pub use oauth::RefreshableOAuthToken;
 pub(crate) use oauth::RenewalError;
 pub use oidc::GithubActionsOidcToken;
 pub(crate) use oidc::{OIDC_REJECTED_NEXT_STEP, OidcFetchError};
 #[cfg(test)]
 use oidc::{OIDC_TOKEN_VAR_NAME, OIDC_URL_VAR_NAME};
-use password::apply_password_policy;
-pub(crate) use password::{
-    PASSWORD_VAR_NAME, PasswordPolicy, REPLACE_STORED_CREDENTIAL, USERNAME_VAR_NAME,
-    basic_auth_next_step,
-};
+pub(crate) use password::{PASSWORD_VAR_NAME, USERNAME_VAR_NAME, UnsupportedPassword};
 pub use store::initialize_credential_store;
 pub(crate) use store::{
     CredentialStore, KEYCHAIN_ENTRY_NAME, PersistableCredentials, credentials_file_path, persist,
@@ -98,7 +93,6 @@ pub enum AuthenticationInfo {
     ApiKey { api_key: String },
     GithubActionsOidc(GithubActionsOidcToken),
     OAuth(RefreshableOAuthToken),
-    Password { username: String, password: String },
 }
 
 impl std::fmt::Debug for AuthenticationInfo {
@@ -112,11 +106,6 @@ impl std::fmt::Debug for AuthenticationInfo {
                 f.debug_tuple("GithubActionsOidc").field(token).finish()
             }
             Self::OAuth(token) => f.debug_tuple("OAuth").field(token).finish(),
-            Self::Password { username, .. } => f
-                .debug_struct("Password")
-                .field("username", username)
-                .field("password", &"[REDACTED]")
-                .finish(),
         }
     }
 }
@@ -128,7 +117,6 @@ impl std::fmt::Display for AuthenticationInfo {
             Self::ApiKey { .. } => "API key",
             Self::GithubActionsOidc(_) => "GitHub Actions OIDC token",
             Self::OAuth(_) => "OAuth credentials",
-            Self::Password { .. } => "username and password",
         })
     }
 }
@@ -195,22 +183,15 @@ impl AuthenticationInfo {
             )));
         }
 
-        if let Some(username) = env::var(USERNAME_VAR_NAME)?
-            && let Some(password) = env::var(PASSWORD_VAR_NAME)?
-        {
-            return Ok(Some(Self::Password { username, password }.with_tag(
-                CredentialSource::Environment {
-                    variables: vec![USERNAME_VAR_NAME, PASSWORD_VAR_NAME],
-                },
-            )));
+        if env::var(USERNAME_VAR_NAME)?.is_some() && env::var(PASSWORD_VAR_NAME)?.is_some() {
+            return Err(UnsupportedPassword::Environment.into_report());
         }
 
         Ok(None)
     }
 
     /// The credential that every command finds, with where it comes from, or
-    /// `None` when there is none. The [`PasswordPolicy`] gate does not run,
-    /// so the caller decides what a username and password means.
+    /// `None` when there is none.
     pub(crate) fn find_ambient() -> Result<Option<SourcedCredential>> {
         for lookup in CredentialLookup::RESOLUTION_ORDER {
             if let Some(found) = lookup.resolve()? {
@@ -223,9 +204,8 @@ impl AuthenticationInfo {
     /// Every credential that snouty finds, in resolution order: the first is
     /// the one every command uses, and each later one is ignored.
     ///
-    /// This always opens the system keychain, and the [`PasswordPolicy`] gate
-    /// does not run. Only a command that reports on the credentials may call
-    /// it, and only one that never authenticates with the result.
+    /// This always opens the system keychain. Only a command that reports on
+    /// the credentials may call it.
     pub(crate) fn available_ambient_credentials() -> Result<Vec<SourcedCredential>> {
         let mut found = Vec::new();
         for lookup in CredentialLookup::RESOLUTION_ORDER {
@@ -249,9 +229,6 @@ impl AuthenticationInfo {
 
     /// The stored credential: the keychain entry, else the credentials file.
     /// This is what [`persist`] replaces. The environment is not read.
-    ///
-    /// The [`PasswordPolicy`] gate does not run, so only a caller that never
-    /// authenticates with the result may call it.
     pub(crate) fn stored() -> Result<Option<Tagged<Self, CredentialStore>>> {
         for store in [
             Some(CredentialStore::Keychain),
@@ -267,19 +244,19 @@ impl AuthenticationInfo {
         Ok(None)
     }
 
-    pub(crate) fn for_ambient_configuration(policy: PasswordPolicy) -> Result<SourcedCredential> {
+    pub(crate) fn for_ambient_configuration() -> Result<SourcedCredential> {
         match Self::find_ambient()? {
-            Some(found) => apply_password_policy(found, policy),
+            Some(found) => Ok(found),
             None => Err(user_error(NO_CREDENTIALS_MESSAGE)
                 .suggestion(no_credentials_suggestion(in_github_actions()))),
         }
     }
 
     /// Whether the credential needs a [`refresh`](Self::refresh) before its
-    /// next request. An API key and a password never expire.
+    /// next request. An API key never expires.
     pub(crate) fn expired(&self) -> bool {
         match self {
-            Self::ApiKey { .. } | Self::Password { .. } => false,
+            Self::ApiKey { .. } => false,
             Self::GithubActionsOidc(token) => token.expired(),
             Self::OAuth(token) => token.expired(),
         }
@@ -290,11 +267,11 @@ impl AuthenticationInfo {
     /// `client`, and a GitHub Actions OIDC credential fetches a new token
     /// from the Actions token endpoint.
     ///
-    /// Fails when there is no newer token. An API key and a password always
-    /// fail, because nothing replaces them.
+    /// Fails when there is no newer token. An API key always fails, because
+    /// nothing replaces it.
     pub(crate) async fn refresh(&self, client: &reqwest::Client, base_url: &str) -> Result<()> {
         match self {
-            Self::ApiKey { .. } | Self::Password { .. } => Err(eyre!("cannot refresh the {self}")),
+            Self::ApiKey { .. } => Err(eyre!("cannot refresh the {self}")),
             Self::GithubActionsOidc(token) => token.refresh().await,
             Self::OAuth(token) => token.refresh(client, base_url).await,
         }
@@ -315,11 +292,6 @@ impl AuthenticationInfo {
             }
             Self::OAuth(token) => {
                 to_header_value(&format!("Bearer {}", token.access_token()), true)
-            }
-            Self::Password { username, password } => {
-                let credentials = format!("{username}:{password}");
-                let encoded = BASE64_STANDARD.encode(credentials);
-                to_header_value(&format!("Basic {encoded}"), true)
             }
         }
     }
@@ -375,17 +347,6 @@ mod tests {
         assert_eq!(
             rejected_credential_next_step(&env_key),
             "set `ANTITHESIS_API_KEY` to a valid API key"
-        );
-        let env_password = AuthenticationInfo::Password {
-            username: crate::testutils::fake_secrets::FAKE_USERNAME.to_owned(),
-            password: crate::testutils::fake_secrets::FAKE_PASSWORD.to_owned(),
-        }
-        .with_tag(CredentialSource::Environment {
-            variables: vec![USERNAME_VAR_NAME, PASSWORD_VAR_NAME],
-        });
-        assert_eq!(
-            rejected_credential_next_step(&env_password),
-            "set `ANTITHESIS_USERNAME` and `ANTITHESIS_PASSWORD` to a valid username and password"
         );
         let oidc = AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
             "http://127.0.0.1:1/token".to_owned(),

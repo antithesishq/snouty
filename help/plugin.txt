@@ -4,7 +4,7 @@ The Antithesis plugin gives an AI agent the skills to write workloads, launch ru
 
 `{{ t("plugin version")? }}` prints the latest version. `{{ t("plugin install")? }}` installs or updates the plugin in a directory that you choose.
 
-snouty reads GH_HOST, and GH_TOKEN or GITHUB_TOKEN, as the GitHub CLI does: GH_HOST names the GitHub host to use, and the token raises GitHub's rate limit. For a GH_HOST other than github.com, the token variables are GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN.
+snouty reads GH_HOST, and GH_TOKEN or GITHUB_TOKEN, as the GitHub CLI does: GH_HOST names the GitHub host to use, and the token raises GitHub's rate limit. For a GitHub Enterprise Server host, the token variables are GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN.
 
 Examples:
   {{ t("snouty plugin version")? }}

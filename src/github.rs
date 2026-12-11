@@ -1,9 +1,11 @@
 //! A client for the GitHub REST API that reads the environment as `gh` does.
 //!
-//! `GH_HOST` names the host: `github.com`, the default, is served at
-//! `https://api.github.com`, and any other host at `https://<host>/api/v3`.
-//! The token comes from `GH_TOKEN` or `GITHUB_TOKEN` for `github.com`, and
-//! from `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` for another host.
+//! `GH_HOST` names the host, `github.com` by default. github.com is served at
+//! `https://api.github.com`, a `<tenant>.ghe.com` host at
+//! `https://api.<tenant>.ghe.com`, and a GitHub Enterprise Server host at
+//! `https://<host>/api/v3`. The token comes from `GH_TOKEN` or
+//! `GITHUB_TOKEN`, or for an Enterprise Server host from
+//! `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`.
 //! Without a token, requests are anonymous.
 //!
 //! Each response is cached on disk with its `ETag`, and each request sends the
@@ -15,6 +17,8 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
 
 use color_eyre::Section;
 use color_eyre::eyre::{Result, eyre};
@@ -29,28 +33,58 @@ use crate::user_agent::user_agent;
 
 const DEFAULT_HOST: &str = "github.com";
 
+/// The longest wait for the next data of a response.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The media type of a JSON response.
 pub const JSON: &str = "application/vnd.github+json";
 
 /// The media type that makes the asset endpoint send the asset itself.
 pub const OCTET_STREAM: &str = "application/octet-stream";
 
-/// The API URL that serves `host`, as `gh` builds it.
-fn api_url(host: &str) -> Result<Url> {
-    let url = if host == DEFAULT_HOST {
-        "https://api.github.com/".to_string()
-    } else {
-        format!("https://{host}/api/v3/")
-    };
-    Url::parse(&url).map_err(|err| eyre!("invalid GH_HOST `{host}`: {err}"))
+/// A GitHub host, classified as `gh` classifies it.
+#[derive(Debug, PartialEq, Eq)]
+enum Host {
+    /// github.com, and any subdomain of it.
+    GitHub,
+    /// A GitHub Enterprise Cloud tenant with data residency, `<tenant>.ghe.com`.
+    Tenancy(String),
+    /// A GitHub Enterprise Server.
+    Enterprise(String),
 }
 
-/// The token variables that `gh` reads for `host`, in order.
-fn token_vars(host: &str) -> [&'static str; 2] {
-    if host == DEFAULT_HOST {
-        ["GH_TOKEN", "GITHUB_TOKEN"]
-    } else {
-        ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+impl FromStr for Host {
+    type Err = color_eyre::eyre::Report;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let host = text.to_ascii_lowercase();
+        if host == DEFAULT_HOST || host.ends_with(".github.com") {
+            Ok(Self::GitHub)
+        } else if host.ends_with(".ghe.com") {
+            Ok(Self::Tenancy(host))
+        } else {
+            Ok(Self::Enterprise(host))
+        }
+    }
+}
+
+impl Host {
+    /// The URL of the host's REST API, which ends in `/`.
+    fn api_url(&self) -> Result<Url> {
+        let url = match self {
+            Self::GitHub => "https://api.github.com/".to_string(),
+            Self::Tenancy(host) => format!("https://api.{host}/"),
+            Self::Enterprise(host) => format!("https://{host}/api/v3/"),
+        };
+        Url::parse(&url).map_err(|err| eyre!("invalid GH_HOST: {err}"))
+    }
+
+    /// The variables that hold the host's token, in order.
+    fn token_vars(&self) -> [&'static str; 2] {
+        match self {
+            Self::GitHub | Self::Tenancy(_) => ["GH_TOKEN", "GITHUB_TOKEN"],
+            Self::Enterprise(_) => ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+        }
     }
 }
 
@@ -66,22 +100,27 @@ impl GitHub {
     /// A client for the host and token in the environment, with its cache in
     /// snouty's cache directory.
     pub fn from_env() -> Result<Self> {
-        let host = env::var("GH_HOST")?.unwrap_or_else(|| DEFAULT_HOST.to_string());
-        let [first, second] = token_vars(&host);
+        let host: Host = env::var("GH_HOST")?
+            .as_deref()
+            .unwrap_or(DEFAULT_HOST)
+            .parse()?;
+        let [first, second] = host.token_vars();
         let token = match env::var(first)? {
             Some(token) => Some(token),
             None => env::var(second)?,
         };
         let cache = crate::settings::cache_dir().map(|dir| dir.join("github"));
-        Self::new(api_url(&host)?, token, cache)
+        Self::new(host.api_url()?, token, cache)
     }
 
     /// A client for the API at `api`, which ends in `/`.
     pub fn new(api: Url, token: Option<String>, cache: Option<PathBuf>) -> Result<Self> {
-        // No read timeout: an asset can be large, and a slow download must finish.
+        // The read timeout limits each wait for data, not the whole response,
+        // so a slow download that keeps sending still finishes.
         let client = client_builder()
             .user_agent(user_agent())
             .connect_timeout(env::scaled_wait(CONNECT_TIMEOUT))
+            .read_timeout(env::scaled_wait(READ_TIMEOUT))
             .build()?;
         Ok(Self {
             client,
@@ -201,17 +240,18 @@ mod tests {
     }
 
     #[test]
-    fn api_url_follows_gh() {
+    fn hosts_follow_gh() {
+        let api = |host: &str| host.parse::<Host>().unwrap().api_url().unwrap().to_string();
+        let token = |host: &str| host.parse::<Host>().unwrap().token_vars()[0];
+        assert_eq!(api("GitHub.com"), "https://api.github.com/");
+        assert_eq!(api("acme.ghe.com"), "https://api.acme.ghe.com/");
         assert_eq!(
-            api_url("github.com").unwrap().as_str(),
-            "https://api.github.com/"
-        );
-        assert_eq!(
-            api_url("github.example.com").unwrap().as_str(),
+            api("github.example.com"),
             "https://github.example.com/api/v3/"
         );
-        assert_eq!(token_vars("github.com")[0], "GH_TOKEN");
-        assert_eq!(token_vars("github.example.com")[0], "GH_ENTERPRISE_TOKEN");
+        assert_eq!(token("github.com"), "GH_TOKEN");
+        assert_eq!(token("acme.ghe.com"), "GH_TOKEN");
+        assert_eq!(token("github.example.com"), "GH_ENTERPRISE_TOKEN");
     }
 
     #[tokio::test]

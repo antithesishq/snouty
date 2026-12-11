@@ -84,9 +84,15 @@ impl Release {
     }
 }
 
+/// A release with the version in its tag.
+struct Versioned {
+    version: Version,
+    release: Release,
+}
+
 /// The newest release in `channel`: a release, or with
 /// [`UpdateChannel::Unstable`] a release candidate too.
-async fn latest_release(github: &GitHub, channel: UpdateChannel) -> Result<(Version, Release)> {
+async fn latest_release(github: &GitHub, channel: UpdateChannel) -> Result<Versioned> {
     let body = github
         .get(&format!("{REPO}/releases?per_page=100"), JSON)
         .await?
@@ -95,12 +101,17 @@ async fn latest_release(github: &GitHub, channel: UpdateChannel) -> Result<(Vers
     releases
         .into_iter()
         .filter(|release| !release.draft)
-        .filter_map(|release| Some((release.version()?, release)))
-        .filter(|(version, _)| match channel {
-            UpdateChannel::Stable => version.pre.is_empty(),
+        .filter_map(|release| {
+            Some(Versioned {
+                version: release.version()?,
+                release,
+            })
+        })
+        .filter(|found| match channel {
+            UpdateChannel::Stable => found.version.pre.is_empty(),
             UpdateChannel::Unstable => true,
         })
-        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .max_by(|a, b| a.version.cmp(&b.version))
         .ok_or_eyre("GitHub has no releases of the antithesis plugin")
 }
 
@@ -316,24 +327,34 @@ async fn install(
     } else {
         None
     };
-    let (version, release) = match args.version {
+    let named = args.version.is_some();
+    let Versioned { version, release } = match args.version {
         Some(version) => {
             let release = release(github, &version).await?.ok_or_else(|| {
                 user_error(format!("antithesis plugin {version} has no release"))
                     .suggestion("run `snouty plugin version` for the latest version")
             })?;
-            (version, release)
+            Versioned { version, release }
         }
         None => latest_release(github, channel).await?,
     };
+    // Without a version, keep an installed plugin that is newer than the
+    // latest in the channel, such as a release candidate.
+    let keep = previous
+        .as_ref()
+        .filter(|previous| **previous == version || (!named && **previous > version));
+    if let Some(previous) = keep {
+        return Ok(Installed {
+            version: previous.to_string(),
+            previous_version: Some(previous.to_string()),
+            path: dest,
+        });
+    }
     let installed = Installed {
         version: version.to_string(),
         previous_version: previous.as_ref().map(ToString::to_string),
         path: dest.clone(),
     };
-    if previous.as_ref() == Some(&version) {
-        return Ok(installed);
-    }
 
     let missing = |name: &str| {
         user_error(format!(
@@ -374,7 +395,7 @@ pub async fn cmd_plugin(
     match command {
         PluginCommands::Version { channel } => {
             let channel = channel.unwrap_or(settings.update_channel());
-            let (version, _) = latest_release(&github, channel).await?;
+            let Versioned { version, .. } = latest_release(&github, channel).await?;
             if json {
                 println!(
                     "{}",
@@ -515,14 +536,14 @@ mod tests {
             release_of("0.3.0"),
         ])
         .await;
-        let (stable, _) = latest_release(&github, UpdateChannel::Stable)
+        let stable = latest_release(&github, UpdateChannel::Stable)
             .await
             .unwrap();
-        assert_eq!(stable.to_string(), "0.4.0");
-        let (unstable, _) = latest_release(&github, UpdateChannel::Unstable)
+        assert_eq!(stable.version.to_string(), "0.4.0");
+        let unstable = latest_release(&github, UpdateChannel::Unstable)
             .await
             .unwrap();
-        assert_eq!(unstable.to_string(), "0.5.0-rc.1");
+        assert_eq!(unstable.version.to_string(), "0.5.0-rc.1");
     }
 
     #[tokio::test]
@@ -621,6 +642,29 @@ mod tests {
             fs::read(dir.join("skills/antithesis/SKILL.md")).unwrap(),
             b"# Antithesis 0.5.0\n"
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_newer_release_candidate_unless_a_version_is_named() {
+        let (_server, github) = github_with(&[release_of("0.4.0"), release_of("0.5.0-rc.1")]).await;
+        let target = tempfile::tempdir().unwrap();
+        let skill = target.path().join(DIR).join("skills/antithesis/SKILL.md");
+        let install_version = |version: Option<&'static str>| {
+            install(
+                &github,
+                args(target.path(), version, false),
+                UpdateChannel::Stable,
+            )
+        };
+        install_version(Some("0.5.0-rc.1")).await.unwrap();
+
+        let kept = install_version(None).await.unwrap();
+        assert_eq!(kept.version, "0.5.0-rc.1");
+        assert_eq!(fs::read(&skill).unwrap(), b"# Antithesis 0.5.0-rc.1\n");
+
+        let downgraded = install_version(Some("0.4.0")).await.unwrap();
+        assert_eq!(downgraded.previous_version.as_deref(), Some("0.5.0-rc.1"));
+        assert_eq!(fs::read(&skill).unwrap(), b"# Antithesis 0.4.0\n");
     }
 
     #[tokio::test]

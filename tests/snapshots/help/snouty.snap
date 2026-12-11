@@ -14,6 +14,7 @@ Commands:
   doctor             Check environment configuration
   version            Print version information
   update             Check for and install updates
+  plugin             Find and install the Antithesis plugin for AI agents
   docs               Search Antithesis documentation
   settings           Show snouty's settings
   login              Sign in and store your snouty configuration

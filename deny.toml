@@ -71,6 +71,9 @@ skip = [
     # r-efi is getrandom's UEFI backend, so it splits with it.
     { crate = "getrandom@0.3", reason = "ahash 0.8, under jsonschema" },
     { crate = "r-efi@5", reason = "getrandom 0.3" },
+    # hegeltest-c 0.53, the latest, and backtrace 0.3.76, under color-eyre, are
+    # on miniz_oxide 0.8; the gzip decoder of `plugin install` is on 0.9.
+    { crate = "miniz_oxide@0.8", reason = "hegeltest-c and backtrace" },
     { crate = "hashbrown@0.16", reason = "clru 0.6, under gix-pack" },
     # Proc-macro crates are moving from syn 2 to 3. Both run only at build
     # time, so neither reaches the binary.

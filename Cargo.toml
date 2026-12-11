@@ -112,6 +112,12 @@ inquire = { version = "0.9", default-features = false, features = ["crossterm"] 
 askama = { version = "0.16.1", default-features = false, features = ["config", "derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 gix = { version = "0.91", default-features = false, features = ["sha1"] }
+# `snouty plugin install`: the plugin tarball. No xattr: snouty writes only file
+# contents and the executable bit.
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.11"
+# 2, not 3: the lock already has 2.5 through other crates.
+walkdir = "2.5"
 
 # See the global_allocator in main.rs.
 [target.'cfg(target_env = "musl")'.dependencies]

@@ -107,6 +107,9 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Completions { shell } => cmd_completions(shell).map_err(Report::new),
         Commands::Version => cmd_version(output.json),
         Commands::Update(args) => cmd_update(&args, &settings?),
+        Commands::Plugin { command } => {
+            snouty::plugin::cmd_plugin(command, &settings?, output).await
+        }
         Commands::Docs { offline, command } => docs::cmd_docs(command, offline, output).await,
         Commands::Settings { command } => match command {
             SettingsCommands::Show => snouty::settings::cmd_settings_show(&settings?, output.json),

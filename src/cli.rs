@@ -291,6 +291,12 @@ pub enum Commands {
     #[command(arg = json(JsonShape::None))]
     Update(UpdateArgs),
 
+    /// Find and install the Antithesis plugin for AI agents
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommands,
+    },
+
     /// Search Antithesis documentation
     Docs {
         /// Don't check for documentation updates
@@ -514,6 +520,40 @@ pub enum SettingsCommands {
     /// Print the settings that snouty resolved
     #[command(arg = json(JsonShape::Object))]
     Show,
+}
+
+#[derive(Subcommand)]
+pub enum PluginCommands {
+    /// Print the latest version of the Antithesis plugin
+    #[command(arg = json(JsonShape::Object))]
+    Version {
+        /// Update channel to use, overriding the `update_channel` setting
+        #[arg(long, value_enum)]
+        channel: Option<UpdateChannel>,
+    },
+
+    /// Install or update the Antithesis plugin in a directory
+    #[command(arg = json(JsonShape::Object))]
+    Install(PluginInstallArgs),
+}
+
+#[derive(Args)]
+pub struct PluginInstallArgs {
+    /// The directory to install the plugin in, as its `antithesis` subdirectory
+    #[arg(long)]
+    pub target: std::path::PathBuf,
+
+    /// Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest release.
+    pub version: Option<semver::Version>,
+
+    /// Replace the `antithesis` subdirectory even when it is not an unchanged
+    /// release of the plugin
+    #[arg(long)]
+    pub force: bool,
+
+    /// Update channel to use, overriding the `update_channel` setting
+    #[arg(long, value_enum, conflicts_with = "version")]
+    pub channel: Option<UpdateChannel>,
 }
 
 #[derive(Subcommand)]

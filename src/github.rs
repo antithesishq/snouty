@@ -191,6 +191,7 @@ fn write_entry(path: &Path, etag: &str, body: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutils::fake_secrets::FAKE_GH_TOKEN;
     use wiremock::matchers::{header, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -218,12 +219,12 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v3/repos/o/r"))
-            .and(header("authorization", "Bearer secret"))
+            .and(header("authorization", format!("Bearer {FAKE_GH_TOKEN}")))
             .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
             .expect(1)
             .mount(&server)
             .await;
-        let body = client(&server, Some("secret"), None)
+        let body = client(&server, Some(FAKE_GH_TOKEN), None)
             .get("repos/o/r", JSON)
             .await
             .unwrap();

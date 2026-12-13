@@ -11,13 +11,14 @@ stderr 'SNOUTY_UNSTABLE_FEATURES=coverage'
 
 env SNOUTY_UNSTABLE_FEATURES=coverage
 
-# A run that has locations prints one per line.
+# A small module with a reached location prints one line per location.
 mock-runs-server
-[!staging] snouty --json runs list
-[staging] snouty --json runs list --created-after 2026-12-09T20:00:00Z --created-before 2026-12-10T01:00:00Z --limit 100
-[!staging] env_from_json_find run_id launcher!=debugging -- runs coverage $R_run_id
-[staging] env_from_json_find run_id 'description^=sidekiq workload' -- runs coverage $R_run_id
-snouty runs coverage $R_run_id
+snouty --json runs list --status completed --limit 100
+[!staging] env_from_json_find run_id launcher!=debugging -- --json runs modules $R_run_id -- num_locations<=5000
+[staging] env_from_json_find run_id launcher=basic_test -- --json runs modules $R_run_id -- num_locations<=5000
+snouty --json runs modules $R_run_id
+env_from_json_find module_id num_locations<=5000 -- --json runs coverage $R_run_id --module $R_module_id -- first_reached.run_seconds>=0
+snouty runs coverage $R_run_id --module $R_module_id
 stdout '^\{"module_id":"[^"]+","address":"\d+",.*"function":'
 stdout '"first_reached":\{"run_seconds":[\d.]+,"moment":\{"input_hash":"-?\d+","vtime":[\d.e-]+\}\}'
 

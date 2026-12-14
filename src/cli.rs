@@ -1056,10 +1056,7 @@ pub enum RunsCommands {
     Usage(RunsUsageArgs),
 
     /// Print the coverage of each instrumented location of a run
-    #[command(
-        hide = !crate::features::is_enabled(crate::features::Feature::Coverage),
-        arg = json(JsonShape::Lines),
-    )]
+    #[command(arg = json(JsonShape::Lines))]
     Coverage(RunsCoverageArgs),
 
     /// List the instrumented modules that a run loaded

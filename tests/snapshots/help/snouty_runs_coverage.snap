@@ -5,9 +5,6 @@ Print the coverage of each instrumented location of a run: whether the run
 reached it, and the moment where it first did. Use it to find code that the run
 never reached. Runs created before release 67.6 have no coverage.
 
-`runs coverage` is an unstable feature: its flags and output can change in any
-release. Enable it with `SNOUTY_UNSTABLE_FEATURES=coverage`.
-
 Each location prints as one JSON object on its own line, by module, then
 address. It has the `module_id`, `address` and `function` of the location, and,
 when they are known, its `class`, `file`, `begin_line`, `begin_column`,

@@ -48,9 +48,7 @@ fn snouty_mcp_from(exe: &Path, server: &MockApiServer, home: &Path) -> tokio::pr
         .env("SNOUTY_DISABLE_KEYCHAIN_CREDENTIAL_STORAGE", "1")
         .env("ANTITHESIS_TENANT", "testtenant")
         .env("ANTITHESIS_BASE_URL", server.url())
-        .env("ANTITHESIS_API_KEY", server.token())
-        // runs_coverage is an unstable feature; the tests list and call it.
-        .env("SNOUTY_UNSTABLE_FEATURES", "coverage");
+        .env("ANTITHESIS_API_KEY", server.token());
     command
 }
 

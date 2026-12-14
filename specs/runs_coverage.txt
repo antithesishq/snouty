@@ -1,15 +1,7 @@
 # snouty runs coverage
 #
 # runs coverage reads the run's locations
-# (`GET /api/v0/runs/{run_id}/coverage/locations`). It is an unstable
-# feature.
-
-# Without the feature, the command is refused.
-! snouty runs coverage run-1
-stderr '`snouty runs coverage` is an unstable feature and is not enabled'
-stderr 'SNOUTY_UNSTABLE_FEATURES=coverage'
-
-env SNOUTY_UNSTABLE_FEATURES=coverage
+# (`GET /api/v0/runs/{run_id}/coverage/locations`).
 
 # A small module with a reached location prints one line per location.
 mock-runs-server

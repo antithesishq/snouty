@@ -133,7 +133,7 @@ tools! {
     RunsLogs => "runs_logs", Reads, hidden: [], required: [];
     RunsSearch => "runs_search", Reads, hidden: ["follow"], required: [];
     RunsUsage => "runs_usage", Reads, hidden: [], required: [];
-    RunsCoverage => "runs_coverage", Reads, hidden: [], required: [], unstable: Coverage;
+    RunsCoverage => "runs_coverage", Reads, hidden: [], required: [];
     RunsModules => "runs_modules", Reads, hidden: [], required: [];
     // With no script, `runs exec` reads it from stdin, and a child's stdin is
     // null.
@@ -779,7 +779,7 @@ mod tests {
         for name in ToolName::ALL {
             let help = tool_help(
                 object(json!({ "tool": name.to_string() })),
-                <Feature as clap::ValueEnum>::value_variants(),
+                &[Feature::Example],
             )
             .unwrap();
             assert!(help.ends_with(&name.help().mcp()), "{name}");

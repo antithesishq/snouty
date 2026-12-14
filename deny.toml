@@ -94,6 +94,16 @@ skip = [
     { crate = "parking_lot_core@0.9", reason = "parking_lot 0.12" },
     { crate = "lock_api@0.4", reason = "parking_lot 0.12" },
     { crate = "redox_syscall@0.5", reason = "parking_lot_core 0.9" },
+    # snouty is on jsonschema 0.64. progenitor 0.17.1, the latest, reaches
+    # jsonschema 0.61 through typify 0.10 and typespace 0.1, at build time only.
+    { crate = "jsonschema@0.61", reason = "typespace, under progenitor at build time" },
+    { crate = "jsonschema-regex@0.61", reason = "jsonschema 0.61" },
+    { crate = "jsonschema-value@0.61", reason = "jsonschema 0.61" },
+    { crate = "referencing@0.61", reason = "jsonschema 0.61" },
+    # process-wrap 11.1, under rmcp, is on windows 0.101 and windows-link 0.101.
+    # windows-sys 0.61, backtrace, jiff, jni and parking_lot_core, all the
+    # latest, are on windows-link 0.2.
+    { crate = "windows-link@0.2", reason = "windows-sys 0.61, backtrace, jiff, jni and parking_lot_core" },
 ]
 
 [sources]

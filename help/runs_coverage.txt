@@ -1,7 +1,5 @@
 Show which instrumented code of a run it reached, as a tree of modules, files, classes and functions. Use it to find code that the run never reached, and the moment where it first reached a location. Runs created before release 67.6 have no coverage.
 
-`runs coverage` is an unstable feature: its flags and output can change in any release. Enable it with `SNOUTY_UNSTABLE_FEATURES=coverage`.
-
 Each line starts with the share of the locations under it that the run reached, and the reached and total counts: `66.7%  2/3`.
 
 {{ t("--rollup")? }} sets the deepest level: `file` (the default), `function`, or `none` for every location. With `none`, a table of the function's locations hangs under each function, in source order: LOCATION, the line and column where it starts, then INPUT_HASH and VTIME, the moment where the run first reached it. A reached location is plain, an unreached one dim, and an empty cell is `-`. Several locations can start at one place, such as the copies of a generic function, or the two outcomes of a branch. Identical rows print once, followed by `×N`, the number of locations. A row of empty cells comes last.

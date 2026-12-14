@@ -246,8 +246,6 @@ class Snouty:
         self._env = dict(os.environ)
         self._env["PATH"] = f"{self._shim}{os.pathsep}{self._env.get('PATH', '')}"
         self._env["BROWSER"] = str(self._shim / "xdg-open")
-        # `runs coverage` is an unstable feature, and the gallery records it.
-        self._env["SNOUTY_UNSTABLE_FEATURES"] = "coverage"
         # The snouty children that are running, so that `kill_children` can
         # end the long ones, such as a `runs stream` in the background.
         self._children: set[pexpect.spawn | subprocess.Popen[str]] = set()

@@ -1057,10 +1057,7 @@ pub enum RunsCommands {
 
     /// Show which instrumented code of a run it reached, as a tree of modules,
     /// files, classes and functions
-    #[command(
-        hide = !crate::features::is_enabled(crate::features::Feature::Coverage),
-        arg = json(JsonShape::Lines),
-    )]
+    #[command(arg = json(JsonShape::Lines))]
     Coverage(RunsCoverageArgs),
 
     /// List the instrumented modules that a run loaded

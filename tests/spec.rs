@@ -594,30 +594,45 @@ fn cmd_env_from_json_find(
     env: &mut testscript_rs::TestEnvironment,
     args: &[String],
 ) -> testscript_rs::Result<()> {
-    // Usage: env_from_json_find <json_key> <filter>... [-- <snouty args>]
+    // Usage: env_from_json_find <json_key> <filter>...
+    //            [-- <snouty args>... [-- <filter>...]]
     // Stores <json_key> from the first NDJSON line that matches every filter.
     // A filter is one of:
     //   <field>!=<value>  <field> is a string other than <value>.
     //   <field>^=<prefix> <field> is a string that starts with <prefix>.
+    //   <field><=<n>      <field> is a number no greater than <n>.
+    //   <field>>=<n>      <field> is a number no less than <n>.
     //   <field>=<a>|<b>   <field> is a string equal to one of the values
     //                     that `|` separates.
-    // A `^=` or `=` filter does not match a line without <field>, so a
+    // A <field> may be a dotted path into nested objects, like
+    // `first_reached.run_seconds`.
+    // A `^=`, `<=`, `>=` or `=` filter does not match a line without <field>, so a
     // misspelled field matches no line and the command fails. A `!=` filter
     // fails on a line without <field>, so a misspelled field fails instead of
     // matching every line.
     //
     // With `-- <snouty args>`, a matching line counts only when snouty, run with
     // those args and `$R_<json_key>` set to the line's value, exits 0 and prints
-    // to stdout. A line where snouty prints nothing or fails with a 404 is
-    // skipped, and any other failure fails the command. It tries at most
-    // MAX_PROBED_LINES matching lines and does not replace the last output.
+    // to stdout. With a second `-- <filter>...`, the stdout must also hold an
+    // NDJSON line that matches those filters. A line where snouty prints
+    // nothing to match or fails with a 404 is skipped, and any other failure
+    // fails the command. It tries at most MAX_PROBED_LINES matching lines and
+    // does not replace the last output.
     let usage = || {
-        err("env_from_json_find requires <json_key> <filter>... [-- <snouty args>...]".to_string())
+        err("env_from_json_find requires <json_key> <filter>... [-- <snouty args>... [-- <filter>...]]".to_string())
     };
     let (args, probe) = match args.iter().position(|a| a == "--") {
         Some(i) if i + 1 < args.len() => (&args[..i], Some(&args[i + 1..])),
         Some(_) => return Err(usage()),
         None => (args, None),
+    };
+    let (probe, output_filters) = match probe {
+        Some(probe) => match probe.iter().position(|a| a == "--") {
+            Some(i) if i > 0 && i + 1 < probe.len() => (Some(&probe[..i]), &probe[i + 1..]),
+            Some(_) => return Err(usage()),
+            None => (Some(probe), &[][..]),
+        },
+        None => (None, &[][..]),
     };
     let [key, filters @ ..] = args else {
         return Err(usage());
@@ -628,32 +643,10 @@ fn cmd_env_from_json_find(
 
     let stdout = last_stdout(env)?.to_owned();
     let mut probe_skips = Vec::new();
-    'lines: for line in stdout.lines() {
+    for line in stdout.lines() {
         let value = parse_json_line(line)?;
-        for filter in filters {
-            // The operator ends at the first `=`, so a value may hold `=`,
-            // `!=` or `^=`.
-            let Some((lhs, operand)) = filter.split_once('=') else {
-                return Err(err(format!(
-                    "env_from_json_find filter '{filter}' must be <field>!=<value>, <field>^=<prefix> or <field>=<values>"
-                )));
-            };
-            let matches = if let Some(field) = lhs.strip_suffix('!') {
-                let actual = value
-                    .get(field)
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| err(format!("string field '{field}' not found in JSON")))?;
-                actual != operand
-            } else if let Some(field) = lhs.strip_suffix('^') {
-                let actual = value.get(field).and_then(|v| v.as_str());
-                actual.is_some_and(|actual| actual.starts_with(operand))
-            } else {
-                let actual = value.get(lhs).and_then(|v| v.as_str());
-                actual.is_some_and(|actual| operand.split('|').any(|a| a == actual))
-            };
-            if !matches {
-                continue 'lines;
-            }
+        if !json_matches(&value, filters)? {
+            continue;
         }
         set_env_from_json(env, &value, key)?;
         let Some(probe) = probe else {
@@ -673,10 +666,20 @@ fn cmd_env_from_json_find(
         let output = run_timed(make_cmd, None, &label)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let skip = if output.status.success() {
-            if !output.stdout.is_empty() {
-                return Ok(());
+            let printed = String::from_utf8_lossy(&output.stdout);
+            if output_filters.is_empty() {
+                if !printed.is_empty() {
+                    return Ok(());
+                }
+                format!("{label}: no output")
+            } else {
+                for line in printed.lines() {
+                    if json_matches(&parse_json_line(line)?, output_filters)? {
+                        return Ok(());
+                    }
+                }
+                format!("{label}: no line matches '{}'", output_filters.join(" "))
             }
-            format!("{label}: no output")
         } else if stderr.contains("404 Not Found") || stderr.contains("run not found") {
             format!("{label}: not found")
         } else {
@@ -699,6 +702,60 @@ fn cmd_env_from_json_find(
         stdout.lines().count(),
         filters.join(" ")
     )))
+}
+
+/// The value at a dotted `field` path, like `first_reached.run_seconds`.
+fn json_field<'a>(value: &'a serde_json::Value, field: &str) -> Option<&'a serde_json::Value> {
+    field
+        .split('.')
+        .try_fold(value, |value, key| value.get(key))
+}
+
+/// Whether `value` matches every `env_from_json_find` filter.
+fn json_matches(value: &serde_json::Value, filters: &[String]) -> testscript_rs::Result<bool> {
+    for filter in filters {
+        // The operator ends at the first `=`, so a value may hold any
+        // operator.
+        let Some((lhs, operand)) = filter.split_once('=') else {
+            return Err(err(format!(
+                "env_from_json_find filter '{filter}' must be <field>!=<value>, <field>^=<prefix>, <field><=<n>, <field>>=<n> or <field>=<values>"
+            )));
+        };
+        let matches = if let Some(field) = lhs.strip_suffix('!') {
+            let actual = json_field(value, field)
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| err(format!("string field '{field}' not found in JSON")))?;
+            actual != operand
+        } else if let Some(field) = lhs.strip_suffix('^') {
+            let actual = json_field(value, field).and_then(|v| v.as_str());
+            actual.is_some_and(|actual| actual.starts_with(operand))
+        } else if let Some((field, greater)) = lhs
+            .strip_suffix('<')
+            .map(|field| (field, false))
+            .or_else(|| lhs.strip_suffix('>').map(|field| (field, true)))
+        {
+            let bound: f64 = operand.parse().map_err(|_| {
+                err(format!(
+                    "env_from_json_find filter '{filter}' needs a number"
+                ))
+            })?;
+            let actual = json_field(value, field).and_then(serde_json::Value::as_f64);
+            actual.is_some_and(|actual| {
+                if greater {
+                    actual >= bound
+                } else {
+                    actual <= bound
+                }
+            })
+        } else {
+            let actual = json_field(value, lhs).and_then(|v| v.as_str());
+            actual.is_some_and(|actual| operand.split('|').any(|a| a == actual))
+        };
+        if !matches {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn cmd_mock_runs_server(

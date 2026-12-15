@@ -468,7 +468,7 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn mkdir(path: &Path, recursive: bool, permissions: u32) -> Result<()> {
+pub fn mkdir(path: &Path, recursive: bool, permissions: u32) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

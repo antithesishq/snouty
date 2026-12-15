@@ -724,8 +724,7 @@ async fn execute_with_retry(
 /// Where API responses are cached (see [`crate::api_cache`]).
 #[derive(Debug)]
 pub(crate) enum ResponseCache {
-    /// `$XDG_RUNTIME_DIR/snouty/api-cache-v4`, falling back to a per-user
-    /// directory under the system temp dir — the default for every command.
+    /// [`api_cache::default_dir`], the default for every command.
     Default,
     /// No response cache: every request reaches the server.
     Disabled,

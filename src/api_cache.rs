@@ -10,9 +10,13 @@
 //! timeline has passed it and are then cached whatever the headers say (see
 //! `AntithesisApi::get_run_logs`).
 //! An entry expires when its freshness lifetime runs out. The cache never
-//! revalidates: an expired entry is a miss. The
-//! cache lives in a transient per-user directory (`XDG_RUNTIME_DIR`; the
-//! user temp dir on macOS) that the OS clears periodically.
+//! revalidates: an expired entry is a miss.
+//!
+//! The cache lives on disk in `$XDG_CACHE_HOME/snouty`, in a directory with
+//! mode 0700, because some responses, such as logs, can hold sensitive data.
+//! It survives reboots, so each commit trims it (see [`trim`]): it
+//! deletes expired entries and stale temp files, then the oldest entries
+//! until the total is at most [`MAX_TOTAL_SIZE`].
 //!
 //! The cache is infallible by construction: every cache error — unreadable
 //! entry, unwritable directory, corrupt index — degrades to a cache miss and
@@ -25,7 +29,7 @@
 //! why every key carries the generated-client hash: an entry written by one
 //! build may not match the next build's types.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -41,12 +45,13 @@ use tokio::io::AsyncWriteExt;
 
 use crate::env;
 use crate::ndjson::{JsonStream, json_lines};
+use crate::settings;
 use crate::tag::Tagged;
 
 mod policy;
 pub use policy::CachePolicy;
 
-/// Cache directory name under the runtime dir. Bump the version when the
+/// Cache directory name under snouty's cache dir. Bump the version when the
 /// on-disk format changes or admission tightens; old entries are then
 /// abandoned.
 const CACHE_DIR_NAME: &str = "api-cache-v4";
@@ -55,29 +60,36 @@ const CACHE_DIR_NAME: &str = "api-cache-v4";
 /// [`crate::settings::Settings::api_cache_max_file_size`] to override).
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
+/// The total size of the entries that [`trim`] keeps.
+const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
+
+/// A file under `<cache>/tmp` older than this is the partial write of an
+/// interrupted process. A live writer touches its file on each write, and a
+/// cacheable response does not take this long to stream.
+const STALE_TEMP_AGE: Duration = Duration::from_hours(24);
+
 /// Env var that overrides the cache directory outright (used as-is, no
 /// `snouty/api-cache-v4` suffix). This exists for test harnesses, which need
-/// an isolated cache but cannot repoint `XDG_RUNTIME_DIR`: rootless podman
-/// resolves its API socket under that variable, so overriding it breaks any
-/// container command snouty spawns.
+/// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
 const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
 
 /// The default cache directory: `$SNOUTY_API_CACHE_DIR` if set, else
-/// `$XDG_RUNTIME_DIR/snouty/api-cache-v4` — except on macOS, where
-/// `XDG_RUNTIME_DIR` is normally unset and the per-user temp dir
-/// (`std::env::temp_dir`) takes its place. `None` disables caching.
+/// `snouty/api-cache-v4` under `XDG_CACHE_HOME` (see
+/// [`settings::cache_dir`]), which this creates with mode 0700. `None`
+/// disables caching.
 pub fn default_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var(API_CACHE_DIR_VAR_NAME).ok().flatten() {
         return Some(PathBuf::from(dir));
     }
-    #[cfg(target_os = "macos")]
-    let base = Some(std::env::temp_dir());
-    #[cfg(not(target_os = "macos"))]
-    let base = env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .flatten()
-        .map(PathBuf::from);
-    Some(base?.join("snouty").join(CACHE_DIR_NAME))
+    let dir = settings::cache_dir()?.join(CACHE_DIR_NAME);
+    if let Err(err) = settings::mkdir(&dir, true, 0o700) {
+        warn!(
+            "cannot create the API cache at {}, bypassing cache: {err}",
+            dir.display()
+        );
+        return None;
+    }
+    Some(dir)
 }
 
 /// A cache entry's identity: the operation, the handler's parameters, the
@@ -136,45 +148,96 @@ pub struct ApiCache {
     /// request to show for a hit, so that line takes its place).
     verbose: bool,
     clock: Arc<dyn Clock>,
+    /// The total entry size that [`trim`] keeps.
+    max_total_size: u64,
 }
 
-/// Mints the expiry stored with each entry, and checks it. An expiry is an
-/// opaque `u64` that only the clock interprets.
+/// The entry metadata field that holds the expiry (see [`Clock`]).
+const EXPIRES_AT: &str = "expires_at";
+
+/// The time source of the cache: it stamps each entry's write time, and
+/// mints and checks the expiry stored with each entry. An expiry is whole
+/// seconds since the Unix epoch, the unit of `max-age`.
 trait Clock: std::fmt::Debug + Send + Sync {
-    /// The expiry of an entry that lives for `lifetime` from now.
-    fn expiry(&self, lifetime: Duration) -> u64;
+    /// The time since the Unix epoch. Entries outlive the process, so a
+    /// monotonic clock would not do.
+    fn now(&self) -> Duration;
 
-    /// The time left before `expiry`, or `None` once it has passed.
-    fn remaining(&self, expiry: u64) -> Option<Duration>;
+    /// The expiry of an entry that lives for `lifetime` from now.
+    fn expiry(&self, lifetime: Duration) -> u64 {
+        self.now().as_secs().saturating_add(lifetime.as_secs())
+    }
+
+    /// The time left before `entry` expires, or `None` once it has passed
+    /// or the entry has no expiry.
+    fn remaining(&self, entry: &cacache::Metadata) -> Option<Duration> {
+        let expiry = entry.metadata[EXPIRES_AT].as_u64()?;
+        Duration::from_secs(expiry)
+            .checked_sub(self.now())
+            .filter(|left| !left.is_zero())
+    }
 }
 
-/// Wall-clock time in whole seconds since the Unix epoch, the unit of
-/// `max-age`. Entries outlive the process, so a monotonic clock would not do.
 #[derive(Debug)]
 struct SystemClock;
 
-impl SystemClock {
-    fn now() -> Duration {
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
     }
 }
 
-impl Clock for SystemClock {
-    fn expiry(&self, lifetime: Duration) -> u64 {
-        Self::now().as_secs().saturating_add(lifetime.as_secs())
-    }
-
-    fn remaining(&self, expiry: u64) -> Option<Duration> {
-        Duration::from_secs(expiry)
-            .checked_sub(Self::now())
-            .filter(|left| !left.is_zero())
+/// Remove the entry under `key`, and its content.
+fn remove_entry(dir: &Path, key: &str) {
+    // remove_fully fails, and keeps the index entry, when the content is
+    // already gone: another key with the same content was removed first.
+    if cacache::RemoveOpts::new()
+        .remove_fully(true)
+        .remove_sync(dir, key)
+        .is_err()
+    {
+        let _ = cacache::remove_sync(dir, key);
     }
 }
 
-/// The entry metadata field that holds the expiry (see [`Clock`]).
-const EXPIRES_AT: &str = "expires_at";
+/// Delete the expired entries and the stale temp files under `dir`, then
+/// the oldest entries until the entries total at most `max_total_size`
+/// bytes. Errors are ignored: a file that another process removed first is
+/// gone either way.
+fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
+    if let Ok(temps) = std::fs::read_dir(dir.join("tmp")) {
+        for temp in temps.flatten() {
+            let stale = temp
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > STALE_TEMP_AGE));
+            if stale {
+                let _ = std::fs::remove_file(temp.path());
+            }
+        }
+    }
+
+    let mut live = Vec::new();
+    for entry in cacache::list_sync(dir).flatten() {
+        if clock.remaining(&entry).is_some() {
+            live.push(entry);
+        } else {
+            remove_entry(dir, &entry.key);
+        }
+    }
+    let mut total: u64 = live.iter().map(|entry| entry.size as u64).sum();
+    live.sort_by_key(|entry| entry.time);
+    for entry in live {
+        if total <= max_total_size {
+            break;
+        }
+        debug!("API cache over its size limit, evicting the oldest entry");
+        remove_entry(dir, &entry.key);
+        total -= entry.size as u64;
+    }
+}
 
 impl ApiCache {
     pub fn new(dir: Option<PathBuf>, max_file_size: u64, base_url: String, verbose: bool) -> Self {
@@ -184,14 +247,24 @@ impl ApiCache {
             base_url,
             verbose,
             clock: Arc::new(SystemClock),
+            max_total_size: MAX_TOTAL_SIZE,
         }
     }
 
-    /// The same cache, minting and checking expiry with `clock`.
+    /// The same cache, with time from `clock`.
     #[cfg(test)]
     fn with_clock(self, clock: impl Clock + 'static) -> Self {
         Self {
             clock: Arc::new(clock),
+            ..self
+        }
+    }
+
+    /// The same cache, trimmed to `max_total_size`.
+    #[cfg(test)]
+    fn with_max_total_size(self, max_total_size: u64) -> Self {
+        Self {
+            max_total_size,
             ..self
         }
     }
@@ -222,10 +295,35 @@ impl ApiCache {
         }
     }
 
-    /// Evict `key` so a broken entry does not stay broken forever.
+    /// Evict `key` so a broken or expired entry does not stay on disk.
     async fn evict(&self, key: &CacheKey) {
-        let Some(dir) = &self.dir else { return };
-        let _ = cacache::remove(dir, &key.key).await;
+        let Some(dir) = self.dir.clone() else { return };
+        let key = key.key.clone();
+        let _ = tokio::task::spawn_blocking(move || remove_entry(&dir, &key)).await;
+    }
+
+    /// Commit the content that `writer` holds, `size` bytes, index it under
+    /// `key` with `opts`, then trim the cache. The index entry records the
+    /// size for [`trim`]: cacache records 0 for content of unknown size.
+    async fn commit(
+        &self,
+        key: &CacheKey,
+        writer: cacache::Writer,
+        opts: cacache::WriteOpts,
+        size: usize,
+    ) {
+        let Some(dir) = self.dir.clone() else { return };
+        let committed = async {
+            let integrity = writer.commit().await?;
+            cacache::index::insert_async(&dir, &key.key, opts.integrity(integrity).size(size)).await
+        };
+        if let Err(err) = committed.await {
+            warn!("API cache commit failed for {key}: {err}");
+            return;
+        }
+        let clock = Arc::clone(&self.clock);
+        let max_total_size = self.max_total_size;
+        let _ = tokio::task::spawn_blocking(move || trim(&dir, &*clock, max_total_size)).await;
     }
 
     /// The content and remaining lifetime of the entry under `key`, or
@@ -240,25 +338,22 @@ impl ApiCache {
                 return None;
             }
         };
-        let remaining = metadata.metadata[EXPIRES_AT]
-            .as_u64()
-            .and_then(|expiry| self.clock.remaining(expiry));
-        if let Some(remaining) = remaining {
+        if let Some(remaining) = self.clock.remaining(&metadata) {
             Some((metadata.integrity, remaining))
         } else {
             debug!("API cache entry for {key} has expired");
-            // The content stays: other keys may share it (content is
-            // stored by hash), and an unchanged response rewritten under
-            // this key reuses it.
             self.evict(key).await;
             None
         }
     }
 
-    /// The options that write an entry which expires after `lifetime`.
+    /// The options that index an entry, written now, which expires after
+    /// `lifetime`.
     fn write_opts(&self, lifetime: Duration) -> cacache::WriteOpts {
         let expiry = self.clock.expiry(lifetime);
-        cacache::WriteOpts::new().metadata(serde_json::json!({ EXPIRES_AT: expiry }))
+        cacache::WriteOpts::new()
+            .time(self.clock.now().as_millis())
+            .metadata(serde_json::json!({ EXPIRES_AT: expiry }))
     }
 
     /// The cached value under `key`, deserialized. Returns `None` if the key
@@ -303,17 +398,16 @@ impl ApiCache {
             }
             Ok(bytes) => {
                 let written = async {
-                    let mut writer = self
-                        .write_opts(lifetime)
-                        .size(bytes.len())
-                        .open(dir, &key.key)
-                        .await?;
+                    let mut writer = cacache::WriteOpts::new().open_hash(dir).await?;
                     writer.write_all(&bytes).await?;
-                    writer.commit().await?;
-                    Ok::<_, color_eyre::Report>(())
+                    Ok::<_, color_eyre::Report>(writer)
                 };
-                if let Err(err) = written.await {
-                    warn!("API cache write failed for {key}, bypassing cache: {err}");
+                match written.await {
+                    Ok(writer) => {
+                        self.commit(key, writer, self.write_opts(lifetime), bytes.len())
+                            .await;
+                    }
+                    Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
                 }
             }
             Err(err) => warn!("API cache entry for {key} does not serialize, not caching: {err}"),
@@ -366,11 +460,12 @@ impl ApiCache {
         };
         let tag = tagged.tag().clone();
         let tee = Some(Tee {
+            cache: self.clone(),
             dir,
             key,
-            opts: Some(self.write_opts(lifetime)),
+            opts: self.write_opts(lifetime),
             writer: None,
-            remaining: self.max_file_size,
+            written: 0,
             complete,
         });
         let teed = futures_util::stream::unfold(
@@ -381,16 +476,19 @@ impl ApiCache {
                     // the tee'd stream, so a fully-read response is durably
                     // cached by the time the caller sees the end.
                     if let Some(Tee {
+                        cache,
                         key,
+                        opts,
                         writer: Some(writer),
+                        written,
                         complete,
                         ..
                     }) = tee
                     {
                         if complete.is_some_and(|complete| !complete.load(Ordering::Relaxed)) {
                             debug!("API cache entry for {key} is incomplete, not caching");
-                        } else if let Err(err) = writer.commit().await {
-                            warn!("API cache commit failed for {key}: {err}");
+                        } else {
+                            cache.commit(&key, writer, opts, written).await;
                         }
                     }
                     return None;
@@ -417,13 +515,15 @@ impl ApiCache {
 /// and dropping the tee (over the size budget, an error item, or any cache
 /// error) abandons the entry uncommitted.
 struct Tee {
+    cache: ApiCache,
     dir: PathBuf,
     key: CacheKey,
-    /// Write options for the entry; `None` once the writer has opened.
-    opts: Option<cacache::WriteOpts>,
+    /// Index options for the entry.
+    opts: cacache::WriteOpts,
+    /// The content writer, opened on the first value.
     writer: Option<cacache::Writer>,
-    /// Size budget left before the entry is abandoned as too large.
-    remaining: u64,
+    /// Bytes written so far.
+    written: usize,
     /// For a [`CachePolicy::CacheableOnceComplete`] stream, the flag that
     /// must be set for the entry to commit.
     complete: Option<Arc<AtomicBool>>,
@@ -435,13 +535,13 @@ impl Tee {
     async fn append(mut self, value: &Value) -> Option<Self> {
         let mut line = serde_json::to_vec(value).expect("a serde_json::Value serializes");
         line.push(b'\n');
-        if line.len() as u64 > self.remaining {
+        self.written += line.len();
+        if self.written as u64 > self.cache.max_file_size {
             debug!("API cache entry over the size limit, not caching");
             return None;
         }
-        self.remaining -= line.len() as u64;
-        if let Some(opts) = self.opts.take() {
-            match opts.open(&self.dir, &self.key.key).await {
+        if self.writer.is_none() {
+            match cacache::WriteOpts::new().open_hash(&self.dir).await {
                 Ok(writer) => self.writer = Some(writer),
                 Err(err) => {
                     warn!(
@@ -611,10 +711,6 @@ mod tests {
     struct TestClock(Arc<std::sync::atomic::AtomicU64>);
 
     impl TestClock {
-        fn now(&self) -> u64 {
-            self.0.load(Ordering::Relaxed)
-        }
-
         fn advance(&self, by: Duration) {
             self.0.fetch_add(by.as_secs(), Ordering::Relaxed);
         }
@@ -625,15 +721,8 @@ mod tests {
     }
 
     impl Clock for TestClock {
-        fn expiry(&self, lifetime: Duration) -> u64 {
-            self.now().saturating_add(lifetime.as_secs())
-        }
-
-        fn remaining(&self, expiry: u64) -> Option<Duration> {
-            expiry
-                .checked_sub(self.now())
-                .filter(|left| *left > 0)
-                .map(Duration::from_secs)
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.load(Ordering::Relaxed))
         }
     }
 
@@ -707,6 +796,78 @@ mod tests {
 
         clock.advance(Duration::from_hours(100 * 365 * 24));
         assert!(cache.lookup_stream(&key()).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_commit_evicts_the_oldest_entries_over_the_size_limit() {
+        let dir = TempDir::new().unwrap();
+        let clock = TestClock::default();
+        // Each value below serializes to 18 bytes.
+        let cache = clock.cache(&dir).with_max_total_size(2 * 18);
+        let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
+        for run in ["run-1", "run-2", "run-3"] {
+            let tagged = Tagged::new(serde_json::json!({ "run_id": run }), HOUR);
+            cache.store_value(&key(run), &tagged).await;
+            clock.advance(Duration::from_secs(1));
+        }
+
+        assert!(cache.lookup_value::<Value>(&key("run-1")).await.is_none());
+        assert!(cache.lookup_value::<Value>(&key("run-2")).await.is_some());
+        assert!(cache.lookup_value::<Value>(&key("run-3")).await.is_some());
+    }
+
+    // A stream's size is unknown when its writer opens, and must still count.
+    #[tokio::test]
+    async fn a_commit_counts_the_size_of_a_stream() {
+        let dir = TempDir::new().unwrap();
+        let clock = TestClock::default();
+        let line = serde_json::json!({ "text": "one" });
+        let line_size = serde_json::to_vec(&line).unwrap().len() as u64 + 1;
+        let cache = clock.cache(&dir).with_max_total_size(line_size);
+        let key = |run: &str| CacheKey::new("http://t", "get_run_logs", &(run));
+        for (run, text) in [("run-1", "one"), ("run-2", "two")] {
+            let values = [serde_json::json!({ "text": text })];
+            let teed = cache.store_stream(key(run), values_stream(&values, HOUR));
+            teed.untag().try_collect::<Vec<_>>().await.unwrap();
+            clock.advance(Duration::from_secs(1));
+        }
+
+        assert!(cache.lookup_stream(&key("run-1")).await.is_none());
+        assert!(cache.lookup_stream(&key("run-2")).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_commit_deletes_expired_content_and_stale_temp_files() {
+        let dir = TempDir::new().unwrap();
+        let clock = TestClock::default();
+        let cache = clock.cache(&dir);
+        let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
+        let store = async |run: &str, policy| {
+            let tagged = Tagged::new(serde_json::json!({ "run_id": run }), policy);
+            cache.store_value(&key(run), &tagged).await;
+        };
+
+        store("run-1", CachePolicy::Cacheable(Duration::from_secs(60))).await;
+        let expired = cacache::metadata(dir.path(), &key("run-1").key)
+            .await
+            .unwrap()
+            .unwrap()
+            .integrity;
+        let temp = dir.path().join("tmp");
+        let stale = temp.join("stale");
+        let live = temp.join("live");
+        std::fs::File::create(&stale)
+            .unwrap()
+            .set_modified(SystemTime::now() - 2 * STALE_TEMP_AGE)
+            .unwrap();
+        std::fs::File::create(&live).unwrap();
+
+        clock.advance(Duration::from_secs(60));
+        store("run-2", HOUR).await;
+
+        assert!(cacache::read_hash(dir.path(), &expired).await.is_err());
+        assert!(!stale.exists());
+        assert!(live.exists());
     }
 
     // Older builds wrote entries without an expiry.

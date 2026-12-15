@@ -173,7 +173,7 @@ pub(crate) fn snouty() -> Command {
     cmd.env("SNOUTY_DISABLE_KEYCHAIN_CREDENTIAL_STORAGE", "1");
 
     // Keep the API response cache inside the target dir. Without this, snouty
-    // falls back to the real system temp dir, and cached responses could leak
+    // uses the real user cache dir, and cached responses could leak
     // between test runs (mock servers reuse ephemeral localhost ports).
     let cache_dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-cache");
     let _ = std::fs::create_dir_all(&cache_dir);

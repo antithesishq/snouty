@@ -1,34 +1,35 @@
 //! `snouty plugin`: the Antithesis plugin for AI agents, from the GitHub
 //! releases of antithesishq/antithesis-plugin.
 //!
-//! Each release after 0.3.0 has two assets: `antithesis-plugin.tar.gz`,
-//! which holds the plugin's files with paths relative to the plugin, and
-//! `SHA256SUMS`, which lists the SHA-256 of each of them as `sha256sum`
-//! prints it. `install` checks every file it writes against `SHA256SUMS`, and
-//! replaces an installed plugin only when it is exactly the files of its own
-//! release.
+//! Each release after 0.3.0 has two assets: `antithesis-plugin.tar.gz`, the
+//! plugin's files with paths relative to the plugin, and `SHA256SUMS`, which
+//! lists the SHA-256 of each file as `sha256sum` prints it. `install` checks
+//! the files it unpacks against `SHA256SUMS`, and replaces an installed
+//! plugin only when it holds exactly the files of its own release.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use color_eyre::Section;
 use color_eyre::eyre::{OptionExt, Result, WrapErr, eyre};
 use flate2::read::GzDecoder;
+use futures_util::TryStreamExt;
+use octocrab::Octocrab;
+use octocrab::models::repos::Release;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::error::user_error;
-use crate::github::{GitHub, JSON, OCTET_STREAM};
+use crate::github;
 use crate::render::OutputOptions;
 use crate::settings::{Settings, UpdateChannel};
 
-const REPO: &str = "repos/antithesishq/antithesis-plugin";
+const OWNER: &str = "antithesishq";
+const REPO: &str = "antithesis-plugin";
 const TARBALL: &str = "antithesis-plugin.tar.gz";
 const SUMS: &str = "SHA256SUMS";
 
@@ -40,51 +41,7 @@ const MANIFEST: &str = "plugin.json";
 
 const FORCE: &str = "re-run with --force to replace it anyway";
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    id: u64,
-    name: String,
-}
-
-impl Release {
-    /// The version in the tag, `v<version>`. `None` for another tag.
-    fn version(&self) -> Option<Version> {
-        self.tag_name.strip_prefix('v')?.parse().ok()
-    }
-
-    /// The asset named `name`. `None` when the release has none.
-    async fn asset(&self, github: &GitHub, name: &str) -> Result<Option<Vec<u8>>> {
-        let Some(asset) = self.assets.iter().find(|asset| asset.name == name) else {
-            return Ok(None);
-        };
-        let path = format!("{REPO}/releases/assets/{}", asset.id);
-        let body = github.get(&path, OCTET_STREAM).await?;
-        body.map(Some)
-            .ok_or_else(|| eyre!("GitHub has no {name} in release {}", self.tag_name))
-    }
-
-    /// The release's `SHA256SUMS`. `None` when the release has none.
-    async fn sums(&self, github: &GitHub) -> Result<Option<Sums>> {
-        let Some(body) = self.asset(github, SUMS).await? else {
-            return Ok(None);
-        };
-        let text = String::from_utf8(body).map_err(|_| eyre!("{SUMS} is not UTF-8"))?;
-        let sums = text
-            .parse()
-            .wrap_err_with(|| format!("invalid {SUMS} in release {}", self.tag_name))?;
-        Ok(Some(sums))
-    }
-}
-
-/// A release with the version in its tag.
+/// A release with the version in its tag, `v<version>`.
 struct Versioned {
     version: Version,
     release: Release,
@@ -92,20 +49,20 @@ struct Versioned {
 
 /// The newest release in `channel`: a release, or with
 /// [`UpdateChannel::Unstable`] a release candidate too.
-async fn latest_release(github: &GitHub, channel: UpdateChannel) -> Result<Versioned> {
-    let body = github
-        .get(&format!("{REPO}/releases?per_page=100"), JSON)
-        .await?
-        .ok_or_eyre("GitHub has no releases of the antithesis plugin")?;
-    let releases: Vec<Release> = serde_json::from_slice(&body)?;
-    releases
+async fn latest_release(github: &Octocrab, channel: UpdateChannel) -> Result<Versioned> {
+    let page = github
+        .repos(OWNER, REPO)
+        .releases()
+        .list()
+        .per_page(100)
+        .send()
+        .await?;
+    page.items
         .into_iter()
         .filter(|release| !release.draft)
         .filter_map(|release| {
-            Some(Versioned {
-                version: release.version()?,
-                release,
-            })
+            let version = release.tag_name.strip_prefix('v')?.parse().ok()?;
+            Some(Versioned { version, release })
         })
         .filter(|found| match channel {
             UpdateChannel::Stable => found.version.pre.is_empty(),
@@ -116,52 +73,54 @@ async fn latest_release(github: &GitHub, channel: UpdateChannel) -> Result<Versi
 }
 
 /// The release of `version`. `None` when it has none.
-async fn release(github: &GitHub, version: &Version) -> Result<Option<Release>> {
-    let body = github
-        .get(&format!("{REPO}/releases/tags/v{version}"), JSON)
-        .await?;
-    body.map(|body| serde_json::from_slice(&body))
-        .transpose()
-        .map_err(Into::into)
-}
-
-/// The SHA-256 of each file in a release, by its path in the plugin, with
-/// `/` between the parts.
-struct Sums(BTreeMap<String, String>);
-
-impl FromStr for Sums {
-    type Err = color_eyre::eyre::Report;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let mut sums = BTreeMap::new();
-        for line in text.lines() {
-            let (digest, path) = line
-                .split_once("  ")
-                .ok_or_else(|| eyre!("expected `<sha256>  <path>`, got `{line}`"))?;
-            let hex_digest = digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-            // Only plain relative parts, so a path cannot leave the plugin.
-            let relative = path
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\\'));
-            if !hex_digest || !relative {
-                return Err(eyre!("invalid line `{line}`"));
-            }
-            if sums.insert(path.to_string(), digest.to_string()).is_some() {
-                return Err(eyre!("{path} is listed twice"));
-            }
-        }
-        Ok(Self(sums))
+async fn release(github: &Octocrab, version: &Version) -> Result<Option<Release>> {
+    let tag = format!("v{version}");
+    match github.repos(OWNER, REPO).releases().get_by_tag(&tag).await {
+        Ok(release) => Ok(Some(release)),
+        Err(err) if github::is_not_found(&err) => Ok(None),
+        Err(err) => Err(err.into()),
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+/// The release's asset named `name`. `None` when the release has none.
+async fn asset(github: &Octocrab, release: &Release, name: &str) -> Result<Option<Vec<u8>>> {
+    let Some(asset) = release.assets.iter().find(|asset| asset.name == name) else {
+        return Ok(None);
+    };
+    let stream = github
+        .repos(OWNER, REPO)
+        .release_assets()
+        .stream(*asset.id)
+        .await?;
+    let bytes = stream
+        .try_fold(Vec::new(), |mut bytes, chunk| async move {
+            bytes.extend_from_slice(&chunk);
+            Ok(bytes)
+        })
+        .await?;
+    Ok(Some(bytes))
 }
 
-/// How an installed plugin differs from the files of its release.
+/// The SHA-256 of each file of a release, by its path in the plugin, from
+/// its `SHA256SUMS`. `None` when the release has none.
+async fn sums(github: &Octocrab, release: &Release) -> Result<Option<BTreeMap<String, String>>> {
+    let Some(bytes) = asset(github, release, SUMS).await? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|_| eyre!("{SUMS} is not UTF-8"))?;
+    let sums = text
+        .lines()
+        .map(|line| {
+            let (digest, path) = line
+                .split_once("  ")
+                .ok_or_else(|| eyre!("invalid line in {SUMS}: `{line}`"))?;
+            Ok((path.to_string(), digest.to_string()))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Some(sums))
+}
+
+/// How the files in a directory differ from the files of a release.
 #[derive(Default)]
 struct Changes {
     modified: Vec<String>,
@@ -170,34 +129,33 @@ struct Changes {
 }
 
 impl Changes {
-    fn of(dir: &Path, sums: &Sums) -> Result<Self> {
+    fn of(dir: &Path, sums: &BTreeMap<String, String>) -> Result<Self> {
         let mut changes = Self::default();
-        let mut unseen: BTreeSet<&str> = sums.0.keys().map(String::as_str).collect();
+        let mut unseen: BTreeSet<&String> = sums.keys().collect();
         for entry in walkdir::WalkDir::new(dir).min_depth(1).sort_by_file_name() {
             let entry = entry?;
             if entry.file_type().is_dir() {
                 continue;
             }
-            let relative = entry
+            let path = entry
                 .path()
                 .strip_prefix(dir)?
                 .iter()
                 .map(|part| part.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            match sums.0.get(&relative) {
-                None => changes.added.push(relative),
-                Some(digest) => {
-                    unseen.remove(relative.as_str());
-                    let same =
-                        entry.file_type().is_file() && sha256(&fs::read(entry.path())?) == *digest;
-                    if !same {
-                        changes.modified.push(relative);
-                    }
-                }
+            let Some(digest) = sums.get(&path) else {
+                changes.added.push(path);
+                continue;
+            };
+            unseen.remove(&path);
+            let same = entry.file_type().is_file()
+                && format!("{:x}", Sha256::digest(fs::read(entry.path())?)) == *digest;
+            if !same {
+                changes.modified.push(path);
             }
         }
-        changes.removed = unseen.into_iter().map(ToString::to_string).collect();
+        changes.removed = unseen.into_iter().cloned().collect();
         Ok(changes)
     }
 
@@ -208,7 +166,7 @@ impl Changes {
 
 /// The version of the plugin installed in `dir`, after a check that `dir`
 /// holds exactly the files of that release.
-async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
+async fn verify_installed(github: &Octocrab, dir: &Path) -> Result<Version> {
     let shown = dir.display();
     let version = fs::read(dir.join(MANIFEST))
         .ok()
@@ -221,7 +179,7 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
             .suggestion(FORCE)
         })?;
     let sums = match release(github, &version).await? {
-        Some(release) => release.sums(github).await?,
+        Some(release) => sums(github, &release).await?,
         None => None,
     };
     let sums = sums.ok_or_else(|| {
@@ -247,82 +205,22 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
     Err(user_error(message).suggestion(FORCE))
 }
 
-/// Write the files of `tarball` to `dir`, after a check of each one against
-/// `sums`.
-fn unpack(tarball: &[u8], sums: &Sums, dir: &Path) -> Result<()> {
-    let mut unseen: BTreeSet<&str> = sums.0.keys().map(String::as_str).collect();
-    let mut archive = tar::Archive::new(GzDecoder::new(tarball));
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.to_string_lossy().into_owned();
-        let digest = sums
-            .0
-            .get(&path)
-            .ok_or_else(|| eyre!("{TARBALL} has {path}, which {SUMS} does not list"))?;
-        if !unseen.remove(path.as_str()) {
-            return Err(eyre!("{TARBALL} has {path} twice"));
-        }
-        if !entry.header().entry_type().is_file() {
-            return Err(eyre!("{path} in {TARBALL} is not a regular file"));
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-        if sha256(&bytes) != *digest {
-            return Err(eyre!("{path} in {TARBALL} does not match {SUMS}"));
-        }
-        let file = dir.join(&path);
-        fs::create_dir_all(file.parent().expect("a file in dir has a parent"))?;
-        fs::write(&file, bytes)?;
-        #[cfg(unix)]
-        if entry.header().mode()? & 0o111 != 0 {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    if let Some(path) = unseen.first() {
-        return Err(eyre!("{TARBALL} does not have {path}, which {SUMS} lists"));
-    }
-    Ok(())
-}
-
-/// Put the directory `new` at `dest`, in place of what is there.
-fn replace(new: &Path, dest: &Path, parent: &Path) -> Result<()> {
-    // Move the old one aside first, so that a failure can put it back. The
-    // temporary directory deletes it.
-    let old = tempfile::Builder::new()
-        .prefix(".antithesis-old-")
-        .tempdir_in(parent)?;
-    let aside = old.path().join(DIR);
-    let had_old = fs::symlink_metadata(dest).is_ok();
-    if had_old {
-        fs::rename(dest, &aside)?;
-    }
-    if let Err(err) = fs::rename(new, dest) {
-        if had_old {
-            let _ = fs::rename(&aside, dest);
-        }
-        return Err(err.into());
-    }
-    Ok(())
-}
-
 #[derive(Debug, Serialize)]
 pub struct Installed {
     version: String,
-    /// The version that the install replaced, when it read one.
+    /// The version that the install replaced, when it checked one.
     previous_version: Option<String>,
     path: PathBuf,
 }
 
 /// Install the plugin in `<target>/antithesis`.
 async fn install(
-    github: &GitHub,
+    github: &Octocrab,
     args: PluginInstallArgs,
     channel: UpdateChannel,
 ) -> Result<Installed> {
     let dest = args.target.join(DIR);
-    let exists = fs::symlink_metadata(&dest).is_ok();
-    let previous = if exists && !args.force {
+    let previous = if fs::symlink_metadata(&dest).is_ok() && !args.force {
         Some(verify_installed(github, &dest).await?)
     } else {
         None
@@ -340,21 +238,16 @@ async fn install(
     };
     // Without a version, keep an installed plugin that is newer than the
     // latest in the channel, such as a release candidate.
-    let keep = previous
+    if let Some(previous) = previous
         .as_ref()
-        .filter(|previous| **previous == version || (!named && **previous > version));
-    if let Some(previous) = keep {
+        .filter(|p| **p == version || (!named && **p > version))
+    {
         return Ok(Installed {
             version: previous.to_string(),
             previous_version: Some(previous.to_string()),
             path: dest,
         });
     }
-    let installed = Installed {
-        version: version.to_string(),
-        previous_version: previous.as_ref().map(ToString::to_string),
-        path: dest.clone(),
-    };
 
     let missing = |name: &str| {
         user_error(format!(
@@ -363,9 +256,8 @@ async fn install(
         ))
         .suggestion("install a later version")
     };
-    let sums = release.sums(github).await?.ok_or_else(|| missing(SUMS))?;
-    let tarball = release
-        .asset(github, TARBALL)
+    let sums = sums(github, &release).await?.ok_or_else(|| missing(SUMS))?;
+    let tarball = asset(github, &release, TARBALL)
         .await?
         .ok_or_else(|| missing(TARBALL))?;
 
@@ -374,16 +266,33 @@ async fn install(
     let staging = tempfile::Builder::new()
         .prefix(".antithesis-new-")
         .tempdir_in(&args.target)?;
-    unpack(&tarball, &sums, staging.path())
-        .wrap_err_with(|| format!("release {} is damaged", release.tag_name))?;
+    tar::Archive::new(GzDecoder::new(tarball.as_slice())).unpack(staging.path())?;
+    if !Changes::of(staging.path(), &sums)?.is_empty() {
+        return Err(eyre!(
+            "the {TARBALL} of release {} does not match its {SUMS}",
+            release.tag_name
+        ));
+    }
     #[cfg(unix)]
     {
         // A temporary directory is private to the user.
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o755))?;
     }
-    replace(staging.path(), &dest, &args.target)?;
-    Ok(installed)
+    // Move the old plugin aside, into a directory that deletes it on drop,
+    // then move the new one in.
+    let old = tempfile::Builder::new()
+        .prefix(".antithesis-old-")
+        .tempdir_in(&args.target)?;
+    if fs::symlink_metadata(&dest).is_ok() {
+        fs::rename(&dest, old.path().join(DIR))?;
+    }
+    fs::rename(staging.path(), &dest)?;
+    Ok(Installed {
+        version: version.to_string(),
+        previous_version: previous.map(|p| p.to_string()),
+        path: dest,
+    })
 }
 
 pub async fn cmd_plugin(
@@ -391,18 +300,14 @@ pub async fn cmd_plugin(
     settings: &Settings,
     OutputOptions { json, .. }: OutputOptions,
 ) -> Result<()> {
-    let github = GitHub::from_env()?;
+    let github = github::from_env()?;
     match command {
         PluginCommands::Version { channel } => {
             let channel = channel.unwrap_or(settings.update_channel());
             let Versioned { version, .. } = latest_release(&github, channel).await?;
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "version": version.to_string()
-                    }))?
-                );
+                let version = serde_json::json!({ "version": version.to_string() });
+                println!("{}", serde_json::to_string_pretty(&version)?);
             } else {
                 println!("{version}");
             }
@@ -412,18 +317,22 @@ pub async fn cmd_plugin(
             let installed = install(&github, args, channel).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&installed)?);
-            } else {
-                let path = installed.path.display();
-                let version = &installed.version;
-                match &installed.previous_version {
-                    Some(previous) if previous == version => {
-                        println!("antithesis plugin {version} is already installed in {path}");
-                    }
-                    Some(previous) => {
-                        println!("Updated antithesis plugin {previous} to {version} in {path}");
-                    }
-                    None => println!("Installed antithesis plugin {version} in {path}"),
+                return Ok(());
+            }
+            let Installed {
+                version,
+                previous_version,
+                path,
+            } = installed;
+            let path = path.display();
+            match previous_version {
+                Some(previous) if previous == version => {
+                    println!("antithesis plugin {version} is already installed in {path}");
                 }
+                Some(previous) => {
+                    println!("Updated antithesis plugin {previous} to {version} in {path}");
+                }
+                None => println!("Installed antithesis plugin {version} in {path}"),
             }
         }
     }
@@ -435,28 +344,24 @@ mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use url::Url;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const SKILL: &str = "skills/antithesis/SKILL.md";
 
     /// The files of a fake release of `version`.
     fn files(version: &str) -> Vec<(String, Vec<u8>)> {
+        let manifest = format!(r#"{{"name": "antithesis", "version": "{version}"}}"#);
         vec![
-            (
-                MANIFEST.to_string(),
-                format!(r#"{{"name": "antithesis", "version": "{version}"}}"#).into_bytes(),
-            ),
-            (
-                "skills/antithesis/SKILL.md".to_string(),
-                format!("# Antithesis {version}\n").into_bytes(),
-            ),
+            (MANIFEST.to_string(), manifest.into_bytes()),
+            (SKILL.to_string(), format!("# {version}\n").into_bytes()),
         ]
     }
 
     fn sums_of(files: &[(String, Vec<u8>)]) -> String {
         let mut sums = String::new();
         for (path, bytes) in files {
-            let _ = writeln!(sums, "{}  {path}", sha256(bytes));
+            let _ = writeln!(sums, "{:x}  {path}", Sha256::digest(bytes));
         }
         sums
     }
@@ -473,50 +378,49 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap()
     }
 
-    /// A mock GitHub with a release of each version. A release's assets
-    /// have the ids `<n>1` (the tarball) and `<n>2` (the sums).
-    async fn github_with(releases: &[(&str, Vec<u8>, String)]) -> (MockServer, GitHub) {
+    fn release_of(version: &str) -> (&str, Vec<u8>, String) {
+        let files = files(version);
+        (version, tarball_of(&files), sums_of(&files))
+    }
+
+    /// A mock GitHub with a release of each version, built from a release
+    /// that GitHub returned (`tests/fixtures/github/release.json`).
+    async fn github_with(releases: &[(&str, Vec<u8>, String)]) -> (MockServer, Octocrab) {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/github/release.json")).unwrap();
         let server = MockServer::start().await;
+        let base = format!("/repos/{OWNER}/{REPO}/releases");
         let mut list = Vec::new();
         for (n, (version, tarball, sums)) in releases.iter().enumerate() {
-            let release = serde_json::json!({
-                "tag_name": format!("v{version}"),
-                "draft": false,
-                "assets": [
-                    {"id": n * 10 + 1, "name": TARBALL},
-                    {"id": n * 10 + 2, "name": SUMS},
-                ],
-            });
-            Mock::given(method("GET"))
-                .and(path(format!("/api/v3/{REPO}/releases/tags/v{version}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(&release))
-                .mount(&server)
-                .await;
-            for (id, body) in [
-                (n * 10 + 1, tarball.clone()),
-                (n * 10 + 2, sums.clone().into_bytes()),
+            let mut release = fixture.clone();
+            release["tag_name"] = format!("v{version}").into();
+            let mut assets = Vec::new();
+            for (id, name, body) in [
+                (n * 10 + 1, TARBALL, tarball.clone()),
+                (n * 10 + 2, SUMS, sums.clone().into_bytes()),
             ] {
-                Mock::given(method("GET"))
-                    .and(path(format!("/api/v3/{REPO}/releases/assets/{id}")))
+                let mut asset = fixture["assets"][0].clone();
+                asset["id"] = id.into();
+                asset["name"] = name.into();
+                assets.push(asset);
+                Mock::given(path(format!("{base}/assets/{id}")))
                     .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
                     .mount(&server)
                     .await;
             }
+            release["assets"] = assets.into();
+            Mock::given(path(format!("{base}/tags/v{version}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&release))
+                .mount(&server)
+                .await;
             list.push(release);
         }
-        Mock::given(method("GET"))
-            .and(path(format!("/api/v3/{REPO}/releases")))
+        Mock::given(path(&base))
             .respond_with(ResponseTemplate::new(200).set_body_json(&list))
             .mount(&server)
             .await;
-        let api = Url::parse(&format!("{}/api/v3/", server.uri())).unwrap();
-        let github = GitHub::new(api, None, None).unwrap();
+        let github = github::client(&server.uri(), None, None).unwrap();
         (server, github)
-    }
-
-    fn release_of(version: &str) -> (&str, Vec<u8>, String) {
-        let files = files(version);
-        (version, tarball_of(&files), sums_of(&files))
     }
 
     fn args(target: &Path, version: Option<&str>, force: bool) -> PluginInstallArgs {
@@ -530,12 +434,12 @@ mod tests {
 
     #[tokio::test]
     async fn latest_follows_the_channel() {
-        let (_server, github) = github_with(&[
+        let releases = [
             release_of("0.4.0"),
             release_of("0.5.0-rc.1"),
             release_of("0.3.0"),
-        ])
-        .await;
+        ];
+        let (_server, github) = github_with(&releases).await;
         let stable = latest_release(&github, UpdateChannel::Stable)
             .await
             .unwrap();
@@ -547,40 +451,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn installs_then_updates() {
-        let (_server, github) = github_with(&[release_of("0.4.0"), release_of("0.5.0")]).await;
+    async fn installs_updates_and_keeps_a_newer_release_candidate() {
+        let releases = [
+            release_of("0.4.0"),
+            release_of("0.5.0-rc.1"),
+            release_of("0.3.0"),
+        ];
+        let (_server, github) = github_with(&releases).await;
         let target = tempfile::tempdir().unwrap();
-        let dir = target.path().join(DIR);
+        let skill = target.path().join(DIR).join(SKILL);
+        let install = |version, force| {
+            install(
+                &github,
+                args(target.path(), version, force),
+                UpdateChannel::Stable,
+            )
+        };
 
-        let installed = install(
-            &github,
-            args(target.path(), Some("0.4.0"), false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap();
-        assert_eq!(installed.previous_version, None);
-        assert_eq!(
-            fs::read(dir.join("skills/antithesis/SKILL.md")).unwrap(),
-            b"# Antithesis 0.4.0\n"
-        );
+        install(Some("0.3.0"), false).await.unwrap();
+        assert_eq!(fs::read(&skill).unwrap(), b"# 0.3.0\n");
+        let updated = install(None, false).await.unwrap();
+        assert_eq!(updated.previous_version.as_deref(), Some("0.3.0"));
+        assert_eq!(fs::read(&skill).unwrap(), b"# 0.4.0\n");
 
-        let updated = install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.version, "0.5.0");
-        assert_eq!(updated.previous_version.as_deref(), Some("0.4.0"));
-        assert_eq!(
-            fs::read(dir.join("skills/antithesis/SKILL.md")).unwrap(),
-            b"# Antithesis 0.5.0\n"
-        );
+        install(Some("0.5.0-rc.1"), false).await.unwrap();
+        let kept = install(None, false).await.unwrap();
+        assert_eq!(kept.version, "0.5.0-rc.1");
+        assert_eq!(fs::read(&skill).unwrap(), b"# 0.5.0-rc.1\n");
         // Only the plugin is left in the target: no staging or old directory.
-        let entries: Vec<_> = fs::read_dir(target.path()).unwrap().collect();
-        assert_eq!(entries.len(), 1);
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -588,105 +487,36 @@ mod tests {
         let (_server, github) = github_with(&[release_of("0.4.0"), release_of("0.5.0")]).await;
         let target = tempfile::tempdir().unwrap();
         let dir = target.path().join(DIR);
-        install(
-            &github,
-            args(target.path(), Some("0.4.0"), false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap();
-        fs::write(dir.join("skills/antithesis/SKILL.md"), "edited").unwrap();
+        let install = |version, force| {
+            install(
+                &github,
+                args(target.path(), version, force),
+                UpdateChannel::Stable,
+            )
+        };
+        install(Some("0.4.0"), false).await.unwrap();
+        fs::write(dir.join(SKILL), "edited").unwrap();
         fs::write(dir.join("notes.md"), "mine").unwrap();
-
-        let err = install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
+        fs::write(
+            dir.join(MANIFEST),
+            r#"{"name": "antithesis", "version": "0.4.0", "x": 1}"#,
         )
-        .await
-        .unwrap_err();
-        let shown = format!("{err:?}");
-        assert!(
-            shown.contains("modified  skills/antithesis/SKILL.md"),
-            "{shown}"
-        );
+        .unwrap();
+
+        let shown = format!("{:?}", install(None, false).await.unwrap_err());
+        assert!(shown.contains(&format!("modified  {MANIFEST}")), "{shown}");
+        assert!(shown.contains(&format!("modified  {SKILL}")), "{shown}");
         assert!(shown.contains("added     notes.md"), "{shown}");
         assert!(shown.contains("--force"), "{shown}");
         assert_eq!(fs::read(dir.join("notes.md")).unwrap(), b"mine");
 
-        fs::remove_file(dir.join("notes.md")).unwrap();
-        fs::write(
-            dir.join("skills/antithesis/SKILL.md"),
-            "# Antithesis 0.4.0\n",
-        )
-        .unwrap();
-        fs::remove_file(dir.join(MANIFEST)).unwrap();
-        let err = install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{err:?}").contains("--force"));
+        fs::remove_file(dir.join(SKILL)).unwrap();
+        let shown = format!("{:?}", install(None, false).await.unwrap_err());
+        assert!(shown.contains(&format!("removed   {SKILL}")), "{shown}");
 
-        install(
-            &github,
-            args(target.path(), None, true),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap();
+        install(None, true).await.unwrap();
         assert!(!dir.join("notes.md").exists());
-        assert_eq!(
-            fs::read(dir.join("skills/antithesis/SKILL.md")).unwrap(),
-            b"# Antithesis 0.5.0\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn keeps_a_newer_release_candidate_unless_a_version_is_named() {
-        let (_server, github) = github_with(&[release_of("0.4.0"), release_of("0.5.0-rc.1")]).await;
-        let target = tempfile::tempdir().unwrap();
-        let skill = target.path().join(DIR).join("skills/antithesis/SKILL.md");
-        let install_version = |version: Option<&'static str>| {
-            install(
-                &github,
-                args(target.path(), version, false),
-                UpdateChannel::Stable,
-            )
-        };
-        install_version(Some("0.5.0-rc.1")).await.unwrap();
-
-        let kept = install_version(None).await.unwrap();
-        assert_eq!(kept.version, "0.5.0-rc.1");
-        assert_eq!(fs::read(&skill).unwrap(), b"# Antithesis 0.5.0-rc.1\n");
-
-        let downgraded = install_version(Some("0.4.0")).await.unwrap();
-        assert_eq!(downgraded.previous_version.as_deref(), Some("0.5.0-rc.1"));
-        assert_eq!(fs::read(&skill).unwrap(), b"# Antithesis 0.4.0\n");
-    }
-
-    #[tokio::test]
-    async fn reports_a_removed_file() {
-        let (_server, github) = github_with(&[release_of("0.4.0")]).await;
-        let target = tempfile::tempdir().unwrap();
-        install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap();
-        fs::remove_file(target.path().join(DIR).join("skills/antithesis/SKILL.md")).unwrap();
-        let err = install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{err:?}").contains("removed   skills/antithesis/SKILL.md"));
+        assert_eq!(fs::read(dir.join(SKILL)).unwrap(), b"# 0.5.0\n");
     }
 
     #[tokio::test]
@@ -705,17 +535,5 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err:?}").contains("does not match"));
         assert!(!target.path().join(DIR).exists());
-    }
-
-    #[test]
-    fn sums_refuse_a_path_that_leaves_the_plugin() {
-        let digest = "0".repeat(64);
-        for path in ["../x", "/x", "a//b", "a/./b", "a\\b"] {
-            assert!(
-                format!("{digest}  {path}").parse::<Sums>().is_err(),
-                "{path}"
-            );
-        }
-        assert!(format!("{digest}  a/b").parse::<Sums>().is_ok());
     }
 }

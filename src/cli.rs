@@ -544,6 +544,7 @@ pub struct PluginInstallArgs {
     pub target: std::path::PathBuf,
 
     /// Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest release.
+    #[arg(long)]
     pub version: Option<semver::Version>,
 
     /// Replace the `antithesis` subdirectory even when it is not an unchanged

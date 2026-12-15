@@ -69,6 +69,8 @@ skip = [
     { crate = "base64@0.22", reason = "headers and wiremock" },
     # jsonschema, up to 0.60, depends on ahash 0.8, which is on getrandom 0.3.
     # r-efi is getrandom's UEFI backend, so it splits with it.
+    # octocrab 0.55, the latest, is on getrandom 0.2.
+    { crate = "getrandom@0.2", reason = "octocrab" },
     { crate = "getrandom@0.3", reason = "ahash 0.8, under jsonschema" },
     { crate = "r-efi@5", reason = "getrandom 0.3" },
     # hegeltest-c 0.53, the latest, and backtrace 0.3.76, under color-eyre, are

@@ -8,8 +8,8 @@ snouty puts the plugin in the `antithesis` subdirectory of --target, and creates
 plugins or skills from. snouty checks each file against the SHA-256 that the
 release lists.
 
-Pass a version to install a specific release instead of the latest, including
-pre-releases. Without a version, the update channel decides what "latest" means,
+Use --version to install a specific release instead of the latest, including
+pre-releases. Without --version, the update channel decides what "latest" means,
 as in `plugin version`, and snouty keeps an installed release that is newer than
 the latest, such as a pre-release.
 
@@ -22,19 +22,18 @@ Restart your agent to load the new plugin.
 
 Examples:
   snouty plugin install --target ~/agent-plugins
-  snouty plugin install --target ./plugins 0.4.0
+  snouty plugin install --target ./plugins --version 0.4.0
 
-Usage: snouty plugin install [OPTIONS] --target <TARGET> [VERSION]
-
-Arguments:
-  [VERSION]
-          Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest
-          release
+Usage: snouty plugin install [OPTIONS] --target <TARGET>
 
 Options:
       --target <TARGET>
           The directory to install the plugin in, as its `antithesis`
           subdirectory
+
+      --version <VERSION>
+          Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest
+          release
 
       --force
           Replace the `antithesis` subdirectory even when it is not an unchanged

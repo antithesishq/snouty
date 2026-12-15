@@ -10,11 +10,11 @@ env GH_HOST=127.0.0.1:9
 stderr '--target'
 
 # A version that is not semver fails before any request.
-! snouty plugin install --target plugins not-a-version
+! snouty plugin install --target plugins --version not-a-version
 stderr 'invalid value .not-a-version.'
 
 # A version and a channel conflict.
-! snouty plugin install --target plugins 0.4.0 --channel unstable
+! snouty plugin install --target plugins --version 0.4.0 --channel unstable
 stderr 'cannot be used with'
 
 # --channel only accepts stable and unstable.

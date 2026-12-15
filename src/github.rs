@@ -194,20 +194,30 @@ impl CacheWriter for DiskWriter {
     }
 }
 
+/// Whether `response` holds its whole body. octocrab does not tell a cache
+/// writer whether the body ended or was cut off, so the body must show it:
+/// it has the `Content-Length` that the response announced, which GitHub
+/// sends for a release asset, or without one it is a whole JSON document,
+/// which GitHub sends for the API (observed on api.github.com, 2026-12-14).
+fn is_complete(response: &CachedResponse) -> bool {
+    let length = response
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+    match length {
+        Some(length) => length == response.body.len(),
+        None => serde_json::from_slice::<serde::de::IgnoredAny>(&response.body).is_ok(),
+    }
+}
+
 impl Drop for DiskWriter {
     /// octocrab drops the writer when the body ends, or when the reader stops
-    /// early. Store the entry only when the body has the length that the
-    /// response announced, so that a cut-off body is never served.
+    /// early. Store only a whole body, so that a cut-off body is never served.
     fn drop(&mut self) {
         let Some(entry) = self.entry.take() else {
             return;
         };
-        let length = entry
-            .response
-            .headers
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
-        if length.is_some_and(|length| length != entry.response.body.len()) {
+        if !is_complete(&entry.response) {
             return;
         }
         let stored = (|| -> Result<()> {
@@ -247,6 +257,25 @@ mod tests {
         assert_eq!(token("github.com"), "GH_TOKEN");
         assert_eq!(token("acme.ghe.com"), "GH_TOKEN");
         assert_eq!(token("github.example.com"), "GH_ENTERPRISE_TOKEN");
+    }
+
+    #[test]
+    fn only_a_whole_body_is_complete() {
+        let response = |length: Option<&str>, body: &[u8]| {
+            let mut headers = HeaderMap::new();
+            if let Some(length) = length {
+                headers.insert(http::header::CONTENT_LENGTH, length.parse().unwrap());
+            }
+            CachedResponse {
+                body: body.to_vec(),
+                headers,
+            }
+        };
+        assert!(is_complete(&response(Some("3"), b"abc")));
+        assert!(!is_complete(&response(Some("4"), b"abc")));
+        assert!(is_complete(&response(None, br#"[{"a": 1}]"#)));
+        assert!(!is_complete(&response(None, br#"[{"a": 1}"#)));
+        assert!(!is_complete(&response(None, b"abc")));
     }
 
     /// The disk cache sends the cached `ETag` and serves the cached body on

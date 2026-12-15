@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{CONNECT_TIMEOUT, client_builder};
 use crate::env;
+use crate::settings::write_atomically;
 use crate::user_agent::user_agent;
 
 const DEFAULT_HOST: &str = "github.com";
@@ -39,7 +40,6 @@ const DEFAULT_HOST: &str = "github.com";
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A GitHub host, classified as `gh` classifies it.
-#[derive(Debug, PartialEq, Eq)]
 enum Host {
     /// github.com, and any subdomain of it.
     GitHub,
@@ -101,7 +101,6 @@ pub fn from_env() -> Result<Octocrab> {
 /// cache, and `None` disables the cache.
 pub fn client(api: &str, token: Option<String>, cache: Option<PathBuf>) -> Result<Octocrab> {
     let http = client_builder()
-        .user_agent(user_agent())
         .connect_timeout(env::scaled_wait(CONNECT_TIMEOUT))
         .read_timeout(env::scaled_wait(READ_TIMEOUT))
         .build()?;
@@ -114,14 +113,12 @@ pub fn client(api: &str, token: Option<String>, cache: Option<PathBuf>) -> Resul
         builder = builder.personal_token(token);
     }
     if let Some(dir) = cache {
-        builder = builder.cache(DiskCache::new(dir));
+        builder = builder.cache(DiskCache {
+            dir,
+            hits: Mutex::default(),
+        });
     }
     Ok(builder.build_with_reqwest(http)?)
-}
-
-/// True when GitHub answered 404.
-pub fn is_not_found(err: &octocrab::Error) -> bool {
-    matches!(err, octocrab::Error::GitHub { source, .. } if source.status_code == http::StatusCode::NOT_FOUND)
 }
 
 /// One cached response, in one file named for the SHA-256 of its URI.
@@ -138,15 +135,6 @@ struct DiskCache {
     /// The entries that [`CacheStorage::try_hit`] read, so that `load`
     /// returns the same entry even when another process replaces the file.
     hits: Mutex<HashMap<Uri, CachedResponse>>,
-}
-
-impl DiskCache {
-    fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            hits: Mutex::default(),
-        }
-    }
 }
 
 fn entry_path(dir: &Path, uri: &Uri) -> PathBuf {
@@ -170,27 +158,25 @@ impl CacheStorage for DiskCache {
     fn writer(&self, uri: &Uri, key: CacheKey, headers: HeaderMap) -> Box<dyn CacheWriter> {
         Box::new(DiskWriter {
             path: entry_path(&self.dir, uri),
-            entry: Some(Entry {
+            entry: Entry {
                 key,
                 response: CachedResponse {
                     body: Vec::new(),
                     headers,
                 },
-            }),
+            },
         })
     }
 }
 
 struct DiskWriter {
     path: PathBuf,
-    entry: Option<Entry>,
+    entry: Entry,
 }
 
 impl CacheWriter for DiskWriter {
     fn write_body(&mut self, data: &[u8]) {
-        if let Some(entry) = &mut self.entry {
-            entry.response.body.extend_from_slice(data);
-        }
+        self.entry.response.body.extend_from_slice(data);
     }
 }
 
@@ -214,22 +200,14 @@ impl Drop for DiskWriter {
     /// octocrab drops the writer when the body ends, or when the reader stops
     /// early. Store only a whole body, so that a cut-off body is never served.
     fn drop(&mut self) {
-        let Some(entry) = self.entry.take() else {
-            return;
-        };
-        if !is_complete(&entry.response) {
+        if !is_complete(&self.entry.response) {
             return;
         }
         let stored = (|| -> Result<()> {
-            let dir = self
-                .path
-                .parent()
-                .expect("an entry is in the cache directory");
-            fs::create_dir_all(dir)?;
-            let file = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer(&file, &entry)?;
-            file.persist(&self.path)?;
-            Ok(())
+            if let Some(dir) = self.path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            write_atomically(&self.path, &serde_json::to_vec(&self.entry)?)
         })();
         if let Err(err) = stored {
             log::debug!("could not cache {}: {err}", self.path.display());

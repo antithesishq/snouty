@@ -77,7 +77,11 @@ async fn release(github: &Octocrab, version: &Version) -> Result<Option<Release>
     let tag = format!("v{version}");
     match github.repos(OWNER, REPO).releases().get_by_tag(&tag).await {
         Ok(release) => Ok(Some(release)),
-        Err(err) if github::is_not_found(&err) => Ok(None),
+        Err(octocrab::Error::GitHub { source, .. })
+            if source.status_code == http::StatusCode::NOT_FOUND =>
+        {
+            Ok(None)
+        }
         Err(err) => Err(err.into()),
     }
 }
@@ -256,10 +260,10 @@ async fn install(
         ))
         .suggestion("install a later version")
     };
-    let sums = sums(github, &release).await?.ok_or_else(|| missing(SUMS))?;
-    let tarball = asset(github, &release, TARBALL)
-        .await?
-        .ok_or_else(|| missing(TARBALL))?;
+    let (sums, tarball) =
+        tokio::try_join!(sums(github, &release), asset(github, &release, TARBALL))?;
+    let sums = sums.ok_or_else(|| missing(SUMS))?;
+    let tarball = tarball.ok_or_else(|| missing(TARBALL))?;
 
     fs::create_dir_all(&args.target)
         .wrap_err_with(|| format!("cannot create {}", args.target.display()))?;
@@ -272,12 +276,6 @@ async fn install(
             "the {TARBALL} of release {} does not match its {SUMS}",
             release.tag_name
         ));
-    }
-    #[cfg(unix)]
-    {
-        // A temporary directory is private to the user.
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o755))?;
     }
     // Move the old plugin aside, into a directory that deletes it on drop,
     // then move the new one in.
@@ -385,19 +383,19 @@ mod tests {
 
     /// A mock GitHub with a release of each version, built from a release
     /// that GitHub returned (`tests/fixtures/github/release.json`).
-    async fn github_with(releases: &[(&str, Vec<u8>, String)]) -> (MockServer, Octocrab) {
+    async fn github_with(releases: Vec<(&str, Vec<u8>, String)>) -> (MockServer, Octocrab) {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/github/release.json")).unwrap();
         let server = MockServer::start().await;
         let base = format!("/repos/{OWNER}/{REPO}/releases");
         let mut list = Vec::new();
-        for (n, (version, tarball, sums)) in releases.iter().enumerate() {
+        for (n, (version, tarball, sums)) in releases.into_iter().enumerate() {
             let mut release = fixture.clone();
             release["tag_name"] = format!("v{version}").into();
             let mut assets = Vec::new();
             for (id, name, body) in [
-                (n * 10 + 1, TARBALL, tarball.clone()),
-                (n * 10 + 2, SUMS, sums.clone().into_bytes()),
+                (n * 10 + 1, TARBALL, tarball),
+                (n * 10 + 2, SUMS, sums.into_bytes()),
             ] {
                 let mut asset = fixture["assets"][0].clone();
                 asset["id"] = id.into();
@@ -423,13 +421,20 @@ mod tests {
         (server, github)
     }
 
-    fn args(target: &Path, version: Option<&str>, force: bool) -> PluginInstallArgs {
-        PluginInstallArgs {
+    /// Install `version`, or the latest stable release, in `target`.
+    async fn install_at(
+        github: &Octocrab,
+        target: &Path,
+        version: Option<&str>,
+        force: bool,
+    ) -> Result<Installed> {
+        let args = PluginInstallArgs {
             target: target.to_path_buf(),
             version: version.map(|v| v.parse().unwrap()),
             force,
             channel: None,
-        }
+        };
+        install(github, args, UpdateChannel::Stable).await
     }
 
     #[tokio::test]
@@ -439,7 +444,7 @@ mod tests {
             release_of("0.5.0-rc.1"),
             release_of("0.3.0"),
         ];
-        let (_server, github) = github_with(&releases).await;
+        let (_server, github) = github_with(releases.into()).await;
         let stable = latest_release(&github, UpdateChannel::Stable)
             .await
             .unwrap();
@@ -457,16 +462,10 @@ mod tests {
             release_of("0.5.0-rc.1"),
             release_of("0.3.0"),
         ];
-        let (_server, github) = github_with(&releases).await;
+        let (_server, github) = github_with(releases.into()).await;
         let target = tempfile::tempdir().unwrap();
         let skill = target.path().join(DIR).join(SKILL);
-        let install = |version, force| {
-            install(
-                &github,
-                args(target.path(), version, force),
-                UpdateChannel::Stable,
-            )
-        };
+        let install = |version, force| install_at(&github, target.path(), version, force);
 
         install(Some("0.3.0"), false).await.unwrap();
         assert_eq!(fs::read(&skill).unwrap(), b"# 0.3.0\n");
@@ -484,16 +483,10 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_a_changed_install_and_lists_the_changes() {
-        let (_server, github) = github_with(&[release_of("0.4.0"), release_of("0.5.0")]).await;
+        let (_server, github) = github_with(vec![release_of("0.4.0"), release_of("0.5.0")]).await;
         let target = tempfile::tempdir().unwrap();
         let dir = target.path().join(DIR);
-        let install = |version, force| {
-            install(
-                &github,
-                args(target.path(), version, force),
-                UpdateChannel::Stable,
-            )
-        };
+        let install = |version, force| install_at(&github, target.path(), version, force);
         install(Some("0.4.0"), false).await.unwrap();
         fs::write(dir.join(SKILL), "edited").unwrap();
         fs::write(dir.join("notes.md"), "mine").unwrap();
@@ -524,15 +517,11 @@ mod tests {
         let mut files = files("0.4.0");
         let sums = sums_of(&files);
         files[1].1 = b"tampered".to_vec();
-        let (_server, github) = github_with(&[("0.4.0", tarball_of(&files), sums)]).await;
+        let (_server, github) = github_with(vec![("0.4.0", tarball_of(&files), sums)]).await;
         let target = tempfile::tempdir().unwrap();
-        let err = install(
-            &github,
-            args(target.path(), None, false),
-            UpdateChannel::Stable,
-        )
-        .await
-        .unwrap_err();
+        let err = install_at(&github, target.path(), None, false)
+            .await
+            .unwrap_err();
         assert!(format!("{err:?}").contains("does not match"));
         assert!(!target.path().join(DIR).exists());
     }

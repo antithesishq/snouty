@@ -52,13 +52,9 @@ stdout -literal '100.0%  1/1             ┗━━ Spin'
 # two rows, and an unreached one has a `-` for its moment.
 snouty runs coverage run-1 --rollup none
 stdout '┃   ┃       LOCATION +INPUT_HASH +VTIME$'
-stdout '┃   ┃       13:5 +-3625518438076122494 +12\.84610$'
+stdout '┃   ┃       13:5 +-3625518438076122494 +12\.84610243188217$'
 stdout -count=2 '        4:5 +'
 stdout '        4:5 +- +-$'
-
-# --detail prints the vtime whole.
-snouty runs coverage run-1 --rollup none --detail
-stdout ' 12\.84610243188217$'
 
 # --module asks the server for one module, and a repeated one asks once.
 snouty --verbose runs coverage run-1 --module go-20e55e2f1623 --module go-20e55e2f1623

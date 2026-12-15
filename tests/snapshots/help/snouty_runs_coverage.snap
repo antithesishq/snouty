@@ -22,10 +22,9 @@ Use --module to show only a module, by the ID that `runs modules` lists. Give it
 more than once for more modules. To narrow further, such as to a file, class or
 function, filter the --json output, for example with `jq`.
 
-VTIME is cut to five decimals, which still names a moment at or before the first
-reach. With --detail, it prints whole. On a terminal, file names are shortened
-at the start, and other names at the end. After the output, a status line on
-stderr counts the locations, and gives the share reached and the run's status.
+On a terminal, file names are shortened at the start, and other names at the
+end. After the output, a status line on stderr counts the locations, and gives
+the share reached and the run's status.
 
 With --json, each module prints as one JSON object on its own line, nested like
 the text down to --rollup: the module's `module_id`, `module_name`, `language`,
@@ -63,9 +62,6 @@ Options:
           - none:     Modules, files, classes, functions and every location
           
           [default: file]
-
-  -d, --detail
-          Print each vtime whole
 
   -h, --help
           Print help (see a summary with '-h')

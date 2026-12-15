@@ -7,7 +7,7 @@ Each line starts with the share of the locations under it that the run reached, 
 Use {{ t("--module")? }} to show only a module, by the ID that `{{ t("runs modules")? }}` lists.{% if cli %} Give it more than once for more modules.{% else %} List more IDs for more modules.{% endif %}{% if cli %} To narrow further, such as to a file, class or function, filter the {{ t("--json")? }} output, for example with `jq`.{% endif %}
 
 {% if cli %}
-VTIME is cut to five decimals, which still names a moment at or before the first reach. With {{ t("--detail")? }}, it prints whole. On a terminal, file names are shortened at the start, and other names at the end. After the output, a status line on stderr counts the locations, and gives the share reached and the run's status.
+On a terminal, file names are shortened at the start, and other names at the end. After the output, a status line on stderr counts the locations, and gives the share reached and the run's status.
 {% else %}
 VTIME prints whole. A status line under the output counts the locations, and gives the share reached and the run's status.
 {% endif %}

@@ -1090,10 +1090,6 @@ pub struct RunsCoverageArgs {
     /// The deepest level of the tree: files, functions, or every location
     #[arg(long, value_enum, default_value_t)]
     pub rollup: CoverageRollup,
-
-    /// Print each vtime whole
-    #[arg(short = 'd', long)]
-    pub detail: bool,
 }
 
 /// The deepest level of the `runs coverage` tree.

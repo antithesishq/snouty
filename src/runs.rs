@@ -126,7 +126,6 @@ pub async fn cmd_runs(
             (render.raw, render.detail)
         }
         Some(RunsCommands::Search(args)) => (args.render.raw, args.render.detail),
-        Some(RunsCommands::Coverage(args)) => (false, args.detail),
         _ => (false, false),
     };
     reject_detail_with_json(output.json, detail)?;

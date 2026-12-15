@@ -29,10 +29,9 @@ use crate::error::{api_error_status, user_error};
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
-use crate::vtime::VTime;
 
 use super::ready::{self, Needs, RetryDecision, RetryPolicy};
-use super::{READY_POLL, mid_stream_error, stream_error_message, terminal_width};
+use super::{READY_POLL, format_count_si, mid_stream_error, stream_error_message, terminal_width};
 
 /// One location of the stream. A `Stream_Error` line fails.
 fn parse_location(json: Value) -> Result<Location> {
@@ -312,23 +311,6 @@ impl Module {
     }
 }
 
-/// `n` in at most four characters: `7`, `1.1k`, `13k`, `1.2M`.
-fn si(n: u64) -> String {
-    let Some((unit, suffix)) = [(1_000_000, "M"), (1_000, "k")]
-        .into_iter()
-        .find(|&(unit, _)| n >= unit)
-    else {
-        return n.to_string();
-    };
-    let whole = n / unit;
-    let tenth = n % unit * 10 / unit;
-    if whole < 10 && tenth > 0 {
-        format!("{whole}.{tenth}{suffix}")
-    } else {
-        format!("{whole}{suffix}")
-    }
-}
-
 /// The fewest columns that a cut label keeps, however narrow the terminal.
 const MIN_LABEL: usize = 8;
 
@@ -337,7 +319,11 @@ fn node(counts: Counts, label: Vec<Span>, children: Vec<Node>) -> Node {
     let cell = format!(
         "{:>6}  {:<6}",
         counts.percent(),
-        format!("{}/{}", si(counts.reached), si(counts.total))
+        format!(
+            "{}/{}",
+            format_count_si(counts.reached),
+            format_count_si(counts.total)
+        )
     );
     let style = if counts.reached == 0 {
         Style::new().yellow()
@@ -354,22 +340,8 @@ fn node(counts: Counts, label: Vec<Span>, children: Vec<Node>) -> Node {
     }
 }
 
-/// `vtime` cut to five decimals, or whole with `detail`. Cutting never
-/// rounds up, so the text names a moment at or before the vtime. An
-/// exponent form prints whole: cutting it would change its value.
-fn vtime_text(vtime: VTime, detail: bool) -> String {
-    let mut text = vtime.to_string();
-    if let Some(point) = text.find('.')
-        && !detail
-        && !text.contains('e')
-    {
-        text.truncate(point + 6);
-    }
-    text
-}
-
 /// The cells of a row: `LOCATION`, `INPUT_HASH` and `VTIME`, or `None` for an empty cell.
-fn location_cells(location: &Location, detail: bool) -> [Option<String>; 3] {
+fn location_cells(location: &Location) -> [Option<String>; 3] {
     let place = match (location.begin_line, location.begin_column) {
         (Some(line), Some(column)) => Some(format!("{line}:{column}")),
         (Some(line), None) => Some(line.to_string()),
@@ -379,7 +351,7 @@ fn location_cells(location: &Location, detail: bool) -> [Option<String>; 3] {
     [
         place,
         moment.map(|moment| sanitize(&moment.input_hash)),
-        moment.map(|moment| vtime_text(moment.vtime, detail)),
+        moment.map(|moment| moment.vtime.to_string()),
     ]
 }
 
@@ -388,18 +360,17 @@ const LOCATION_HEADER: [&str; 3] = ["LOCATION", "INPUT_HASH", "VTIME"];
 /// The location tables of one module, which share their column widths.
 struct LocationTable {
     widths: [usize; 3],
-    detail: bool,
 }
 
 impl LocationTable {
-    fn new(module: &Module, detail: bool) -> Self {
+    fn new(module: &Module) -> Self {
         let mut widths = LOCATION_HEADER.map(measure_text_width);
         for location in module.locations() {
-            for (width, cell) in widths.iter_mut().zip(location_cells(location, detail)) {
+            for (width, cell) in widths.iter_mut().zip(location_cells(location)) {
                 *width = (*width).max(cell.as_deref().map_or(1, measure_text_width));
             }
         }
-        Self { widths, detail }
+        Self { widths }
     }
 
     /// The header, then a row for each set of locations with the same
@@ -413,9 +384,7 @@ impl LocationTable {
     fn lines(&self, locations: &[Location]) -> Vec<String> {
         let mut rows: IndexMap<[Option<String>; 3], usize> = IndexMap::new();
         for location in locations {
-            *rows
-                .entry(location_cells(location, self.detail))
-                .or_default() += 1;
+            *rows.entry(location_cells(location)).or_default() += 1;
         }
         let empty = |cells: &[Option<String>; 3]| cells.iter().all(Option::is_none);
         rows.sort_by(|a, _, b, _| empty(a).cmp(&empty(b)));
@@ -691,7 +660,6 @@ pub(super) async fn cmd_runs_coverage(
         run_id,
         module_ids,
         rollup,
-        detail,
     } = args;
     let run_id = run_id.as_str();
     let api = &AntithesisApi::new(settings, verbose)?;
@@ -739,7 +707,7 @@ pub(super) async fn cmd_runs_coverage(
             let depth = match rollup {
                 CoverageRollup::File => Depth::Files,
                 CoverageRollup::Function => Depth::Functions,
-                CoverageRollup::None => Depth::Locations(LocationTable::new(&module, detail)),
+                CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
             };
             if !first_module {
                 outln!()?;
@@ -831,22 +799,6 @@ mod tests {
             Some((full.to_string(), short.to_string())),
             function.to_string(),
         )
-    }
-
-    #[test]
-    fn si_keeps_three_significant_characters() {
-        let cases = [
-            (7, "7"),
-            (999, "999"),
-            (1148, "1.1k"),
-            (4000, "4k"),
-            (13003, "13k"),
-            (428_460, "428k"),
-            (1_250_000, "1.2M"),
-        ];
-        for (n, expected) in cases {
-            assert_eq!(si(n), expected, "{n}");
-        }
     }
 
     #[test]
@@ -1018,13 +970,13 @@ mod tests {
             vec![at("f", 1, true), at("long_line", 1000, false)],
             &HashMap::new(),
         );
-        let table = LocationTable::new(&module, false);
+        let table = LocationTable::new(&module);
         let function = &module.files[0].classes[0].functions[0];
         assert_eq!(
             table.lines(&function.locations),
             [
                 "LOCATION  INPUT_HASH  VTIME",
-                "1:1       h           12.34567",
+                "1:1       h           12.3456789",
             ]
         );
         let other = &module.files[0].classes[0].functions[1];
@@ -1046,7 +998,7 @@ mod tests {
             ],
             &HashMap::new(),
         );
-        let table = LocationTable::new(&module, false);
+        let table = LocationTable::new(&module);
         let [f, g] = &module.files[0].classes[0].functions[..] else {
             panic!("two functions");
         };
@@ -1073,21 +1025,6 @@ mod tests {
             " 50.0%  1/2     module m\n\
              100.0%  1/1     ┣━━ f\n  \
              0.0%  0/1     ┗━━ g"
-        );
-    }
-
-    #[test]
-    fn vtime_text_cuts_to_five_decimals_without_rounding() {
-        let vtime = |text: &str| text.parse::<VTime>().unwrap();
-        assert_eq!(vtime_text(vtime("12.846102431882170"), false), "12.84610");
-        assert_eq!(
-            vtime_text(vtime("12.846102431882170"), true),
-            "12.84610243188217"
-        );
-        assert_eq!(vtime_text(vtime("13.5"), false), "13.5");
-        assert_eq!(
-            vtime_text(vtime("2.3283064365386963e-10"), false),
-            "2.3283064365386963e-10"
         );
     }
 

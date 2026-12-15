@@ -14,7 +14,7 @@ stdout '^base_url +not set$'
 stdout '^https_proxy +not set$'
 stdout '^container_engine +auto-detect$'
 stdout '^update_channel +stable$'
-stdout '^api_cache_max_file_size +10\.0 MiB$'
+stdout '^api_cache_max_file_size +100\.0 MiB$'
 stdout '^files: none$'
 ! stderr 'warning'
 

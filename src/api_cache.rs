@@ -53,7 +53,7 @@ const CACHE_DIR_NAME: &str = "api-cache-v4";
 
 /// Bodies larger than this are not cached (see
 /// [`crate::settings::Settings::api_cache_max_file_size`] to override).
-pub const DEFAULT_MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
+pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
 /// Env var that overrides the cache directory outright (used as-is, no
 /// `snouty/api-cache-v4` suffix). This exists for test harnesses, which need

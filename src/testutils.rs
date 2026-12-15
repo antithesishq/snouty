@@ -1433,10 +1433,17 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
     let main = |address, function, line, reached| {
         location(rust, address, "src/main.rs", function, line, reached)
     };
-    // A module built without debug info: no file and no position. Its
-    // reached locations interleave with unreached ones in address order.
-    if run_id == "run-3" {
-        let lines: Vec<String> = [
+    if run_id == "run-stream-error" {
+        let lines = [
+            main("1", "rusthello::main", 13, Some("12.846102431882170")).to_string(),
+            MOCK_STREAM_ERROR_LINE.to_string(),
+        ];
+        return (200, lines.join("\n") + "\n");
+    }
+    // run-3: a module built without debug info, so no file and no position.
+    // Its reached locations interleave with unreached ones in address order.
+    let locations: Vec<serde_json::Value> = if run_id == "run-3" {
+        [
             ("1", "antithesis_init", true),
             ("2", "antithesis_init", false),
             ("3", "antithesis_init", false),
@@ -1456,52 +1463,44 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
                     "moment": {"input_hash": "77", "vtime": "0.75"},
                 });
             }
-            location.to_string() + "\n"
+            location
         })
-        .collect();
-        return (200, lines.concat());
-    }
-    if run_id == "run-stream-error" {
-        let lines = [
-            main("1", "rusthello::main", 13, Some("12.846102431882170")).to_string(),
-            MOCK_STREAM_ERROR_LINE.to_string(),
-        ];
-        return (200, lines.join("\n") + "\n");
-    }
-    if !mock_run_known(run_id) {
+        .collect()
+    } else if !mock_run_known(run_id) {
         return mock_run_not_found(run_id);
-    }
-    let locations = [
-        main("1", "rusthello::main", 13, Some("12.846102431882170")),
-        main(
-            "2",
-            "<rusthello::Spinner>::spin",
-            7,
-            Some("12.851377005412904"),
-        ),
-        main("3", "<rusthello::Spinner>::spin", 9, None),
-        location(rust, "4", "src/work.rs", "rusthello::work::step", 4, None),
-        location(
-            rust,
-            "5",
-            "src/work.rs",
-            "rusthello::work::step",
-            4,
-            Some("13.5"),
-        ),
-        {
-            let mut go = location(
-                "go-20e55e2f1623",
-                "1",
-                "internal/work/spin.go",
-                "Spin",
-                17,
-                Some("140.17209334451"),
-            );
-            go["class"] = serde_json::json!("Worker");
-            go
-        },
-    ];
+    } else {
+        vec![
+            main("1", "rusthello::main", 13, Some("12.846102431882170")),
+            main(
+                "2",
+                "<rusthello::Spinner>::spin",
+                7,
+                Some("12.851377005412904"),
+            ),
+            main("3", "<rusthello::Spinner>::spin", 9, None),
+            location(rust, "4", "src/work.rs", "rusthello::work::step", 4, None),
+            location(
+                rust,
+                "5",
+                "src/work.rs",
+                "rusthello::work::step",
+                4,
+                Some("13.5"),
+            ),
+            {
+                let mut go = location(
+                    "go-20e55e2f1623",
+                    "1",
+                    "internal/work/spin.go",
+                    "Spin",
+                    17,
+                    Some("140.17209334451"),
+                );
+                go["class"] = serde_json::json!("Worker");
+                go
+            },
+        ]
+    };
     let module_id = mock_query_param(query, "module_id");
     let lines: Vec<String> = locations
         .into_iter()

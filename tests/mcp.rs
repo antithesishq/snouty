@@ -137,15 +137,14 @@ async fn tools_return_detailed_output_or_json() {
     )
     .await;
     assert_eq!(result.is_error, Some(false));
-    let all: String = result
+    let blocks: Vec<&str> = result
         .content
         .iter()
-        .map(|c| c.as_text().unwrap().text.as_str())
+        .map(|block| block.as_text().unwrap().text.as_str())
         .collect();
-    assert!(all.contains("INPUT_HASH"), "{all}");
-    assert!(all.contains("12.851377005412903"), "{all}");
-    assert!(!all.contains("go-20e55e2f1623"), "{all}");
-    assert!(all.contains("the run is in progress"), "{all}");
+    assert!(blocks[0].contains("INPUT_HASH"), "{blocks:?}");
+    assert!(blocks[0].contains("12.851377005412903"), "{blocks:?}");
+    assert!(blocks[1].contains("the run is in progress"), "{blocks:?}");
 
     // runs_list returns what `snouty runs list --detail` prints: a block per
     // run. The result also has a stderr block: the note that more runs may

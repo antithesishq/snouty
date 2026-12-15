@@ -95,32 +95,6 @@ impl Sum for Counts {
     }
 }
 
-/// A class's name as the API or the demangled name gives it, and its last
-/// segment.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct ClassName {
-    full: String,
-    short: String,
-}
-
-/// The offset of the `>` that closes the `<` at the start of `text`.
-fn closing_bracket(text: &str) -> Option<usize> {
-    let mut depth = 0;
-    for (index, c) in text.char_indices() {
-        match c {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// The offsets where `pattern` starts in `text`, outside angle brackets.
 fn top_level_matches<'a>(text: &'a str, pattern: &'a str) -> impl Iterator<Item = usize> + 'a {
     let mut depth = 0i32;
@@ -141,21 +115,24 @@ fn last_segment(path: &str) -> &str {
         .map_or(path, |at| &path[at + "::".len()..])
 }
 
-/// The class of a location's function, and the function's name in it.
-fn split_class(location: &Location) -> (Option<ClassName>, String) {
+/// A class's short name: the last segment of its full name, as the API
+/// (`com.x.Cache$Entry`) or a demangled name (`a::b::Box<T>`) gives it.
+fn short_class(class: &str) -> &str {
+    let class = last_segment(class);
+    class.rsplit('.').next().unwrap_or(class)
+}
+
+/// The full name of the class of a location's function, and the function's
+/// name in it.
+fn split_class(location: &Location) -> (Option<String>, String) {
     let function = &location.function;
     if let Some(class) = location.class.as_deref().filter(|class| !class.is_empty()) {
-        let short = class.rsplit('.').next().unwrap_or(class);
-        let name = ClassName {
-            full: class.to_string(),
-            short: short.to_string(),
-        };
-        return (Some(name), function.clone());
+        return (Some(class.to_string()), function.clone());
     }
     // A demangled `<Type>::rest` or `<Type as Trait>::rest`.
     let Some(close) = function
         .starts_with('<')
-        .then(|| closing_bracket(function))
+        .then(|| top_level_matches(function, ">").next())
         .flatten()
     else {
         return (None, function.clone());
@@ -171,11 +148,7 @@ fn split_class(location: &Location) -> (Option<ClassName>, String) {
         }
         None => (inner, rest.to_string()),
     };
-    let name = ClassName {
-        full: class.to_string(),
-        short: last_segment(class).to_string(),
-    };
-    (Some(name), function)
+    (Some(class.to_string()), function)
 }
 
 fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
@@ -184,24 +157,23 @@ fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
 
 struct Function {
     name: String,
-    counts: Counts,
     locations: Vec<Location>,
 }
 
 impl Function {
     fn new(name: String, mut locations: Vec<Location>) -> Self {
-        locations.sort_by_key(|location| {
+        locations.sort_by_cached_key(|location| {
             (
                 none_last(location.begin_line),
                 none_last(location.begin_column),
                 location.address.parse::<u64>().ok(),
             )
         });
-        Self {
-            name,
-            counts: Counts::of(&locations),
-            locations,
-        }
+        Self { name, locations }
+    }
+
+    fn counts(&self) -> Counts {
+        Counts::of(&self.locations)
     }
 
     fn first_line(&self) -> Option<i64> {
@@ -223,24 +195,19 @@ impl Function {
 }
 
 struct Class {
-    /// `None` for the free functions.
-    name: Option<ClassName>,
-    counts: Counts,
+    /// The full name, or `None` for the free functions.
+    name: Option<String>,
     functions: Vec<Function>,
 }
 
 impl Class {
-    fn new(name: Option<ClassName>, functions: FunctionLocations) -> Self {
-        let mut functions: Vec<Function> = functions
-            .into_values()
-            .map(|(name, locations)| Function::new(name, locations))
-            .collect();
+    fn new(name: Option<String>, mut functions: Vec<Function>) -> Self {
         functions.sort_by(|a, b| a.order().cmp(&b.order()));
-        Self {
-            name,
-            counts: functions.iter().map(|function| function.counts).sum(),
-            functions,
-        }
+        Self { name, functions }
+    }
+
+    fn counts(&self) -> Counts {
+        self.functions.iter().map(Function::counts).sum()
     }
 
     fn first_line(&self) -> Option<i64> {
@@ -250,46 +217,50 @@ impl Class {
     /// The free functions first, then the classes in source order: by the
     /// first line, with no line last, then by name.
     fn order(&self) -> impl Ord + '_ {
-        let name = self.name.as_ref().map(|name| name.full.as_str());
-        (name.is_some(), none_last(self.first_line()), name)
+        (
+            self.name.is_some(),
+            none_last(self.first_line()),
+            self.name.as_deref(),
+        )
     }
 }
-
-/// A class's locations by the API's full function name, each with the
-/// function's name in the class. Two trait impls with one short name, such
-/// as `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay apart.
-type FunctionLocations = BTreeMap<String, (String, Vec<Location>)>;
 
 struct File {
     /// `None` for the locations with no file.
     path: Option<String>,
-    counts: Counts,
     classes: Vec<Class>,
 }
 
 impl File {
     fn new(path: Option<String>, locations: Vec<Location>) -> Self {
-        let mut classes: BTreeMap<Option<ClassName>, FunctionLocations> = BTreeMap::new();
+        // By the API's full function name, so two trait impls with one short
+        // name, like `<E as de::Error>::custom` and `<E as ser::Error>::custom`,
+        // stay apart.
+        let mut functions: BTreeMap<String, Vec<Location>> = BTreeMap::new();
         for location in locations {
-            let (class, function) = split_class(&location);
+            functions
+                .entry(location.function.clone())
+                .or_default()
+                .push(location);
+        }
+        let mut classes: BTreeMap<Option<String>, Vec<Function>> = BTreeMap::new();
+        for locations in functions.into_values() {
+            let (class, name) = split_class(&locations[0]);
             classes
                 .entry(class)
                 .or_default()
-                .entry(location.function.clone())
-                .or_insert_with(|| (function, Vec::new()))
-                .1
-                .push(location);
+                .push(Function::new(name, locations));
         }
         let mut classes: Vec<Class> = classes
             .into_iter()
             .map(|(name, functions)| Class::new(name, functions))
             .collect();
         classes.sort_by(|a, b| a.order().cmp(&b.order()));
-        Self {
-            path,
-            counts: classes.iter().map(|class| class.counts).sum(),
-            classes,
-        }
+        Self { path, classes }
+    }
+
+    fn counts(&self) -> Counts {
+        self.classes.iter().map(Class::counts).sum()
     }
 }
 
@@ -299,7 +270,6 @@ struct Module {
     id: String,
     name: Option<String>,
     language: Option<String>,
-    counts: Counts,
     files: Vec<File>,
 }
 
@@ -322,10 +292,13 @@ impl Module {
         Self {
             name: label.map(|module| module.name.clone()),
             language: label.and_then(|module| module.language.clone()),
-            counts: files.iter().map(|file| file.counts).sum(),
             id,
             files,
         }
+    }
+
+    fn counts(&self) -> Counts {
+        self.files.iter().map(File::counts).sum()
     }
 
     fn locations(&self) -> impl Iterator<Item = &Location> {
@@ -504,13 +477,13 @@ fn function_node(function: &Function, depth: &Depth) -> Node {
     };
     Node {
         body,
-        ..node(function.counts, label, Vec::new())
+        ..node(function.counts(), label, Vec::new())
     }
 }
 
 fn class_node(class: &Class, depth: &Depth) -> Node {
     let label = match &class.name {
-        Some(name) => Span::new(sanitize(&name.short))
+        Some(name) => Span::new(sanitize(short_class(name)))
             .style(Style::new().cyan())
             .truncate(Truncate::end(MIN_LABEL)),
         None => Span::new("(no class)").style(Style::new().dim()),
@@ -520,7 +493,7 @@ fn class_node(class: &Class, depth: &Depth) -> Node {
         .iter()
         .map(|function| function_node(function, depth))
         .collect();
-    node(class.counts, vec![label], children)
+    node(class.counts(), vec![label], children)
 }
 
 /// The nodes under a file: its classes, or its functions when it has
@@ -548,7 +521,7 @@ fn file_node(file: &File, depth: &Depth) -> Node {
             .style(Style::new().bold())
             .truncate(Truncate::start(MIN_LABEL)),
     ];
-    node(file.counts, label, file_children(file, depth))
+    node(file.counts(), label, file_children(file, depth))
 }
 
 fn module_node(module: &Module, depth: &Depth) -> Node {
@@ -567,14 +540,15 @@ fn module_node(module: &Module, depth: &Depth) -> Node {
         [file] if file.path.is_none() => file_children(file, depth),
         files => files.iter().map(|file| file_node(file, depth)).collect(),
     };
-    node(module.counts, label, children)
+    node(module.counts(), label, children)
 }
 
 fn function_json(function: Function, rollup: CoverageRollup) -> Value {
+    let counts = function.counts();
     let mut json = json!({
         "function": function.name,
-        "reached": function.counts.reached,
-        "total": function.counts.total,
+        "reached": counts.reached,
+        "total": counts.total,
     });
     if let Some(first_reached) = function.first_reached() {
         json["first_reached"] = json!(first_reached);
@@ -590,24 +564,26 @@ fn function_json(function: Function, rollup: CoverageRollup) -> Value {
 }
 
 fn class_json(class: Class, rollup: CoverageRollup) -> Value {
+    let counts = class.counts();
     let functions: Value = class
         .functions
         .into_iter()
         .map(|function| function_json(function, rollup))
         .collect();
     json!({
-        "class": class.name.map(|name| name.full),
-        "reached": class.counts.reached,
-        "total": class.counts.total,
+        "class": class.name,
+        "reached": counts.reached,
+        "total": counts.total,
         "functions": functions,
     })
 }
 
 fn file_json(file: File, rollup: CoverageRollup) -> Value {
+    let counts = file.counts();
     let mut json = json!({
         "file": file.path,
-        "reached": file.counts.reached,
-        "total": file.counts.total,
+        "reached": counts.reached,
+        "total": counts.total,
     });
     if rollup != CoverageRollup::File {
         json["classes"] = file
@@ -620,6 +596,7 @@ fn file_json(file: File, rollup: CoverageRollup) -> Value {
 }
 
 fn module_json(module: Module, rollup: CoverageRollup) -> Value {
+    let counts = module.counts();
     let files: Value = module
         .files
         .into_iter()
@@ -629,8 +606,8 @@ fn module_json(module: Module, rollup: CoverageRollup) -> Value {
         "module_id": module.id,
         "module_name": module.name,
         "language": module.language,
-        "reached": module.counts.reached,
-        "total": module.counts.total,
+        "reached": counts.reached,
+        "total": counts.total,
         "files": files,
     })
 }
@@ -766,7 +743,7 @@ pub(super) async fn cmd_runs_coverage(
                 outln!()?;
             }
             outln!("{}", tree::render(&module_node(&module, &depth), width))?;
-            counts = counts + module.counts;
+            counts = counts + module.counts();
             if module
                 .locations()
                 .all(|location| location.begin_line.is_none())
@@ -793,7 +770,7 @@ pub(super) async fn cmd_runs_coverage(
         "{} · {} reached · run {}",
         count(counts.total, "location"),
         counts.percent(),
-        status.to_string().replace('_', " ")
+        status.words()
     );
     if !status.is_terminal() {
         eprintln!("the run is in progress, so re-run the command later for more coverage");
@@ -824,13 +801,27 @@ mod tests {
         location(json)
     }
 
+    /// A location with no file or position, as a module without debug info
+    /// has.
+    fn bare(address: &str, function: &str, reached: bool) -> Location {
+        let mut json = json!({"module_id": "m", "address": address, "function": function});
+        if reached {
+            json["first_reached"] = json!({
+                "run_seconds": 1,
+                "moment": {"input_hash": "h", "vtime": "0.5"},
+            });
+        }
+        location(json)
+    }
+
     fn class_of(function: &str, class: Option<&str>) -> (Option<(String, String)>, String) {
         let mut json = json!({"module_id": "m", "address": "1", "function": function});
         if let Some(class) = class {
             json["class"] = json!(class);
         }
         let (name, function) = split_class(&location(json));
-        (name.map(|name| (name.full, name.short)), function)
+        let name = name.map(|full| (full.clone(), short_class(&full).to_string()));
+        (name, function)
     }
 
     fn named(full: &str, short: &str, function: &str) -> (Option<(String, String)>, String) {
@@ -939,7 +930,7 @@ mod tests {
             .iter()
             .map(|class| {
                 (
-                    class.name.as_ref().map(|name| name.short.as_str()),
+                    class.name.as_deref().map(short_class),
                     class.functions.iter().map(|f| f.name.as_str()).collect(),
                 )
             })
@@ -952,7 +943,7 @@ mod tests {
                 (Some("Late"), vec!["f"]),
             ]
         );
-        assert_eq!((module.counts.reached, module.counts.total), (2, 4));
+        assert_eq!((module.counts().reached, module.counts().total), (2, 4));
     }
 
     #[test]
@@ -967,14 +958,14 @@ mod tests {
         let functions = &module.files[0].classes[0].functions;
         let found: Vec<(&str, u64)> = functions
             .iter()
-            .map(|f| (f.name.as_str(), f.counts.total))
+            .map(|f| (f.name.as_str(), f.counts().total))
             .collect();
         assert_eq!(found, [("Error::custom", 1), ("Error::custom", 1)]);
     }
 
     #[test]
     fn a_function_puts_its_locations_without_a_line_last() {
-        let no_line = location(json!({"module_id": "m", "address": "9", "function": "f"}));
+        let no_line = bare("9", "f", false);
         let function = Function::new(
             "f".to_string(),
             vec![no_line, at("f", 5, false), at("f", 3, false)],
@@ -1021,25 +1012,13 @@ mod tests {
         assert_eq!(table.lines(&other.locations)[1], "1000:1    -           -");
     }
 
-    /// A location with no file or position, as a module without debug info
-    /// has.
-    fn bare(address: &str, function: &str, reached: bool) -> Location {
-        let mut json = json!({"module_id": "m", "address": address, "function": function});
-        if reached {
-            json["first_reached"] = json!({
-                "run_seconds": 1,
-                "moment": {"input_hash": "h", "vtime": "0.5"},
-            });
-        }
-        location(json)
-    }
-
+    /// The empty row is last, even when its first location comes first.
     #[test]
     fn identical_rows_collapse_even_when_they_interleave() {
         let module = Module::new(
             vec![
-                bare("1", "f", true),
-                bare("2", "f", false),
+                bare("1", "f", false),
+                bare("2", "f", true),
                 bare("3", "f", false),
                 bare("4", "f", true),
                 bare("5", "f", true),
@@ -1062,24 +1041,6 @@ mod tests {
         );
         // Only empty rows: the function's line says it all.
         assert!(table.lines(&g.locations).is_empty());
-    }
-
-    #[test]
-    fn the_empty_row_is_last() {
-        let module = Module::new(
-            vec![bare("1", "f", false), bare("2", "f", true)],
-            &HashMap::new(),
-        );
-        let table = LocationTable::new(&module, false);
-        let function = &module.files[0].classes[0].functions[0];
-        assert_eq!(
-            table.lines(&function.locations),
-            [
-                "LOCATION  INPUT_HASH  VTIME",
-                "-         h           0.5",
-                "-         -           -",
-            ]
-        );
     }
 
     #[test]

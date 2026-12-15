@@ -242,6 +242,11 @@ impl RunStatus {
     pub(crate) fn is_unclassified(&self) -> bool {
         matches!(self, RunStatus::Unknown | RunStatus::Other(_))
     }
+    /// The status in words, like `in progress`. The generated `Display` is
+    /// the wire value, `in_progress`.
+    pub(crate) fn words(&self) -> String {
+        self.to_string().replace('_', " ")
+    }
 }
 
 fn params_test_name(params: Option<&RunParams>) -> Option<&str> {

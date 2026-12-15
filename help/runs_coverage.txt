@@ -12,7 +12,7 @@ VTIME is cut to five decimals, which still names a moment at or before the first
 VTIME prints whole. A status line under the output counts the locations, and gives the share reached and the run's status.
 {% endif %}
 
-With {{ t("--json")? }}, each module prints as one JSON object on its own line, nested like the text down to {{ t("--rollup")? }}: the module's `module_id`, `module_name`, `language`, `reached` and `total`, then `files`, each with its `classes`, each with its `functions`. A class is its full name, or null for free functions. A function has the `first_reached` moment of its earliest location, and with `none` its `locations`, each with the API's fields and its vtime as a JSON number. The counts are exact.
+With {{ t("--json")? }}, each module prints as one JSON object on its own line, nested like the text down to {{ t("--rollup")? }}: the module's `module_id`, `module_name`, `language`, `reached` and `total`, then `files`, each with its `classes`, each with its `functions`. A class is its full name, or null for free functions. A function has the `first_reached` moment of its earliest location, and with `none` its `locations`, each with its fields and its vtime as a JSON number. The counts are exact.
 
 While the run is in progress, the output is the coverage up to now. The run must be ready or complete. If it is not, the command waits until it is ready, and says that it waits.
 

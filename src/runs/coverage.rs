@@ -233,13 +233,15 @@ struct File {
 
 impl File {
     fn new(path: Option<String>, locations: Vec<Location>) -> Self {
-        // By the API's full function name, so two trait impls with one short
-        // name, like `<E as de::Error>::custom` and `<E as ser::Error>::custom`,
-        // stay apart.
-        let mut functions: BTreeMap<String, Vec<Location>> = BTreeMap::new();
+        // By the API's class and full function name, so methods with one
+        // name in two classes, and two trait impls with one short name, like
+        // `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay
+        // apart.
+        let mut functions: BTreeMap<(Option<String>, String), Vec<Location>> = BTreeMap::new();
         for location in locations {
+            let class = location.class.clone().filter(|class| !class.is_empty());
             functions
-                .entry(location.function.clone())
+                .entry((class, location.function.clone()))
                 .or_default()
                 .push(location);
         }
@@ -944,6 +946,23 @@ mod tests {
             ]
         );
         assert_eq!((module.counts().reached, module.counts().total), (2, 4));
+    }
+
+    #[test]
+    fn methods_with_one_name_in_two_classes_stay_apart() {
+        let method = |class: &str, line: i64| {
+            location(json!({
+                "module_id": "m", "address": line.to_string(), "file": "a.py",
+                "function": "__init__", "class": class, "begin_line": line,
+            }))
+        };
+        let module = Module::new(vec![method("A", 1), method("B", 2)], &HashMap::new());
+        let classes: Vec<Option<&str>> = module.files[0]
+            .classes
+            .iter()
+            .map(|class| class.name.as_deref())
+            .collect();
+        assert_eq!(classes, [Some("A"), Some("B")]);
     }
 
     #[test]

@@ -83,10 +83,10 @@ stdout '"module_name":"rusthello","language":"native","reached":3,"total":5,"fil
 ! stdout '"classes"'
 ! stderr ' · run '
 snouty --json runs coverage run-1 --rollup function
-stdout '"class":"rusthello::Spinner","reached":1,"total":2,"functions":\[\{"function":"spin","reached":1,"total":2,"first_reached":\{"run_seconds":31\.4,"moment":\{"input_hash":"-3625518438076122494","vtime":12\.851377005412903\}\}\}\]'
+stdout '"class":"rusthello::Spinner","reached":1,"total":2,"functions":\[\{"function":"spin","reached":1,"total":2,"first_reached":\{"moment":\{"input_hash":"-3625518438076122494","vtime":12\.851377005412903\},"run_seconds":31\.4\}\}\]'
 ! stdout '"locations"'
 snouty --json runs coverage run-1 --rollup none
-stdout '"locations":\[\{"module_id":"d85d838a38496ad7233432355829abc7d2333c33","address":"1"'
+stdout '"locations":\[\{"address":"1",.*"module_id":"d85d838a38496ad7233432355829abc7d2333c33"\}'
 
 # A module without files or positions: its functions hang from the module,
 # identical rows print once with a count, a function with only empty rows

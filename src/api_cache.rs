@@ -303,19 +303,21 @@ impl ApiCache {
     }
 
     /// Commit the content that `writer` holds, `size` bytes, index it under
-    /// `key` with `opts`, then trim the cache. The index entry records the
-    /// size for [`trim`]: cacache records 0 for content of unknown size.
+    /// `key` as an entry that expires after `lifetime`, then trim the cache.
+    /// The index entry records the size for [`trim`]: cacache records 0 for
+    /// content of unknown size.
     async fn commit(
         &self,
         key: &CacheKey,
         writer: cacache::Writer,
-        opts: cacache::WriteOpts,
+        lifetime: Duration,
         size: usize,
     ) {
         let Some(dir) = self.dir.clone() else { return };
         let committed = async {
             let integrity = writer.commit().await?;
-            cacache::index::insert_async(&dir, &key.key, opts.integrity(integrity).size(size)).await
+            let opts = self.write_opts(lifetime).integrity(integrity).size(size);
+            cacache::index::insert_async(&dir, &key.key, opts).await
         };
         if let Err(err) = committed.await {
             warn!("API cache commit failed for {key}: {err}");
@@ -392,25 +394,25 @@ impl ApiCache {
         let CachePolicy::Cacheable(lifetime) = *tagged.tag() else {
             return;
         };
-        match serde_json::to_vec(tagged.value()) {
+        let bytes = match serde_json::to_vec(tagged.value()) {
             Ok(bytes) if bytes.len() as u64 > self.max_file_size => {
                 debug!("API cache entry over the size limit, not caching");
+                return;
             }
-            Ok(bytes) => {
-                let written = async {
-                    let mut writer = cacache::WriteOpts::new().open_hash(dir).await?;
-                    writer.write_all(&bytes).await?;
-                    Ok::<_, color_eyre::Report>(writer)
-                };
-                match written.await {
-                    Ok(writer) => {
-                        self.commit(key, writer, self.write_opts(lifetime), bytes.len())
-                            .await;
-                    }
-                    Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
-                }
+            Ok(bytes) => bytes,
+            Err(err) => {
+                warn!("API cache entry for {key} does not serialize, not caching: {err}");
+                return;
             }
-            Err(err) => warn!("API cache entry for {key} does not serialize, not caching: {err}"),
+        };
+        let written = async {
+            let mut writer = cacache::WriteOpts::new().open_hash(dir).await?;
+            writer.write_all(&bytes).await?;
+            Ok::<_, color_eyre::Report>(writer)
+        };
+        match written.await {
+            Ok(writer) => self.commit(key, writer, lifetime, bytes.len()).await,
+            Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
         }
     }
 
@@ -448,9 +450,9 @@ impl ApiCache {
         key: CacheKey,
         tagged: Tagged<JsonStream, CachePolicy>,
     ) -> Tagged<JsonStream, CachePolicy> {
-        let Some(dir) = self.dir.clone() else {
+        if self.dir.is_none() {
             return tagged;
-        };
+        }
         let (lifetime, complete) = match tagged.tag() {
             CachePolicy::Cacheable(lifetime) => (*lifetime, None),
             CachePolicy::CacheableOnceComplete(complete) => {
@@ -461,9 +463,8 @@ impl ApiCache {
         let tag = tagged.tag().clone();
         let tee = Some(Tee {
             cache: self.clone(),
-            dir,
             key,
-            opts: self.write_opts(lifetime),
+            lifetime,
             writer: None,
             written: 0,
             complete,
@@ -478,17 +479,16 @@ impl ApiCache {
                     if let Some(Tee {
                         cache,
                         key,
-                        opts,
+                        lifetime,
                         writer: Some(writer),
                         written,
                         complete,
-                        ..
                     }) = tee
                     {
                         if complete.is_some_and(|complete| !complete.load(Ordering::Relaxed)) {
                             debug!("API cache entry for {key} is incomplete, not caching");
                         } else {
-                            cache.commit(&key, writer, opts, written).await;
+                            cache.commit(&key, writer, lifetime, written).await;
                         }
                     }
                     return None;
@@ -516,10 +516,9 @@ impl ApiCache {
 /// error) abandons the entry uncommitted.
 struct Tee {
     cache: ApiCache,
-    dir: PathBuf,
     key: CacheKey,
-    /// Index options for the entry.
-    opts: cacache::WriteOpts,
+    /// How long the entry lives once committed.
+    lifetime: Duration,
     /// The content writer, opened on the first value.
     writer: Option<cacache::Writer>,
     /// Bytes written so far.
@@ -541,7 +540,12 @@ impl Tee {
             return None;
         }
         if self.writer.is_none() {
-            match cacache::WriteOpts::new().open_hash(&self.dir).await {
+            let dir = self
+                .cache
+                .dir
+                .as_ref()
+                .expect("a tee exists only for an enabled cache");
+            match cacache::WriteOpts::new().open_hash(dir).await {
                 Ok(writer) => self.writer = Some(writer),
                 Err(err) => {
                     warn!(

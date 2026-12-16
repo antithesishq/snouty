@@ -46,13 +46,13 @@ pub(super) struct RetryPolicy {
     pub decide: fn(&RunDetail, &Report) -> RetryDecision,
 }
 
-/// Wait until the run is ready or has ended, showing that it waits. A run
-/// ID that names no run fails here.
+/// Wait until the run is ready or has ended, showing that it waits, and
+/// return the run as it is then. A run ID that names no run fails here.
 pub(super) async fn wait_until_ready(
     api: &AntithesisApi,
     run_id: &str,
     poll: Duration,
-) -> Result<()> {
+) -> Result<RunDetail> {
     let mut waiting: Option<ReadyDisplay> = None;
     let run = wait_for_run(api, run_id, poll, WaitUntil::Ready, |_| {
         waiting
@@ -63,7 +63,7 @@ pub(super) async fn wait_until_ready(
     if let Some(waiting) = waiting {
         waiting.finish(&run);
     }
-    Ok(())
+    Ok(run)
 }
 
 /// Send `send` once the run meets `policy.needs`, and send again every

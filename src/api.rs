@@ -46,12 +46,13 @@ mod generated {
 use crate::ndjson::{JsonStream, json_lines};
 pub(crate) use generated::types::Params as RunParams;
 pub use generated::types::{
-    BuildLogLine, CoverageModule, CoverageModuleInstance, Event, EventProperty,
+    BuildLogLine, CoverageCounts, CoverageModule, CoverageModuleInstance, CoverageSummaryFile,
+    CoverageSummaryFunction, CoverageSummaryModule, Event, EventProperty,
     ExecuteCommandRequestSourceRunId as SourceRunId,
     ExecuteCommandRequestSourceSessionId as SourceSessionId, FaultTolerance, FirstReached,
-    LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property, PropertyStatus,
-    RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus, RunStreamNotificationType,
-    RunSummary, UsageEntry,
+    GetRunCoverageKindItem, LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property,
+    PropertyStatus, RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus,
+    RunStreamNotificationType, RunSummary, UsageEntry,
 };
 
 /// The outcome of a launch or debugging-launch request, and the `--json` output
@@ -84,6 +85,9 @@ pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 /// Only a run created on this release or later has coverage locations: the
 /// earliest release seen to serve them (orbitinghail, release 67.6).
 pub const MIN_COVERAGE_RELEASE: (u64, u64) = (67, 6);
+
+/// Only a run created on this release or later has coverage totals.
+pub const MIN_COVERAGE_SUMMARY_RELEASE: (u64, u64) = (68, 1);
 
 /// The first tenant release whose execute-command API takes `container`.
 /// Earlier releases reject the field, and this release requires it. `runs exec`
@@ -1201,6 +1205,33 @@ impl AntithesisApi {
         module_id: Option<&str>,
     ) -> Result<Tagged<JsonStream, CachePolicy>> {
         let mut request = self.client.get_coverage_locations().run_id(run_id);
+        if let Some(module_id) = module_id {
+            request = request.module_id(module_id);
+        }
+        match request.send().await {
+            Ok(response) => {
+                let policy = self.cache.headers_policy(response.headers());
+                Ok(json_lines(response.into_inner().into_inner()).with_tag(policy))
+            }
+            Err(err) => Err(self.client_error(err).await),
+        }
+    }
+
+    /// The run's coverage totals, as NDJSON `Coverage_Summary_*` records of
+    /// the `kinds` asked for: of `module_id`, or of every module. Cached as
+    /// the response headers allow.
+    #[cached(stream)]
+    pub async fn get_run_coverage(
+        &self,
+        run_id: &str,
+        module_id: Option<&str>,
+        kinds: &[GetRunCoverageKindItem],
+    ) -> Result<Tagged<JsonStream, CachePolicy>> {
+        let mut request = self
+            .client
+            .get_run_coverage()
+            .run_id(run_id)
+            .kind(kinds.to_vec());
         if let Some(module_id) = module_id {
             request = request.module_id(module_id);
         }

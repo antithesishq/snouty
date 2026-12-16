@@ -70,17 +70,6 @@ pub struct LaunchResponse {
     pub run_id: Option<String>,
 }
 
-/// API and tenant release version, from `GET /api/version`.
-#[derive(Debug, Clone)]
-pub struct ApiVersion {
-    pub latest_api_version: String,
-    pub release_version: String,
-    /// `release_version`'s comparable form, parsed eagerly: the leading
-    /// `major.minor` pair of a string like `"60.1"`. `None` when the string
-    /// does not lead with integers.
-    pub release: Option<(u64, u64)>,
-}
-
 /// The first tenant release on which the events-search API honors its
 /// documented contract. Releases 58.11 through 60.1 serve the endpoint but
 /// ignore `limit` on a run with a live stream, and hold a non-streaming
@@ -128,6 +117,17 @@ const EXEC_HOST_CONTAINER: &str = "_ANTITHESIS_HOST";
 
 /// The launcher of a debugging session.
 pub(crate) const DEBUGGING_LAUNCHER: &str = "debugging";
+
+/// API and tenant release version, from `GET /api/version`.
+#[derive(Debug, Clone)]
+pub struct ApiVersion {
+    pub latest_api_version: String,
+    pub release_version: String,
+    /// `release_version`'s comparable form, parsed eagerly: the leading
+    /// `major.minor` pair of a string like `"60.1"`. `None` when the string
+    /// does not lead with integers.
+    pub release: Option<(u64, u64)>,
+}
 
 impl ApiVersion {
     /// Parses `release_version` eagerly, so no consumer ever parses it.
@@ -817,14 +817,6 @@ fn run_not_found(run_id: &str, err: Report) -> Report {
     }
 }
 
-pub struct AntithesisApi {
-    client: generated::Client,
-    base_url: String,
-    cache: ApiCache,
-    /// The fix for a rejected credential, or `None` when its source is unknown.
-    rejected_next_step: Option<String>,
-}
-
 /// Stop a stream at the `limit` its request named. Release 61 ends the stream
 /// itself, but releases 58.11 through 60.1 ignore the field and send every
 /// match, so the cap is applied here as well. A request that names no limit
@@ -837,6 +829,14 @@ fn cap_stream(stream: JsonStream, limit: Option<NonZeroU64>) -> JsonStream {
             .boxed(),
         None => stream,
     }
+}
+
+pub struct AntithesisApi {
+    client: generated::Client,
+    base_url: String,
+    cache: ApiCache,
+    /// The fix for a rejected credential, or `None` when its source is unknown.
+    rejected_next_step: Option<String>,
 }
 
 impl AntithesisApi {

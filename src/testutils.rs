@@ -88,19 +88,19 @@ pub fn api_key_line(api_key: &str) -> String {
 /// reached any other way fails the push (see `ContainerRuntime::image_push`).
 pub const TEST_REGISTRY_VAR: &str = "SNOUTY_TEST_REGISTRY";
 
-pub struct OCIRegistry {
-    host_port: String,
-    /// The container this handle started, or `None` when the registry came from
-    /// [`TEST_REGISTRY_VAR`] — someone else's to stop.
-    owned: Option<OwnedRegistry>,
-}
-
 struct OwnedRegistry {
     child: Child,
     runtime: String,
     container_name: String,
     /// The container's stderr, kept so a start failure can say why.
     log: tempfile::NamedTempFile,
+}
+
+pub struct OCIRegistry {
+    host_port: String,
+    /// The container this handle started, or `None` when the registry came from
+    /// [`TEST_REGISTRY_VAR`] — someone else's to stop.
+    owned: Option<OwnedRegistry>,
 }
 
 impl OCIRegistry {

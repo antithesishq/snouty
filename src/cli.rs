@@ -59,14 +59,6 @@ impl ValueEnum for RunStatus {
     }
 }
 
-/// A `key=value` argument, such as `--param`. The value may contain `=`:
-/// only the first `=` splits.
-#[derive(Debug, Clone)]
-pub struct KVPair {
-    pub key: String,
-    pub value: String,
-}
-
 #[derive(Debug)]
 pub enum ParseKVPairError {
     MissingEquals,
@@ -83,6 +75,14 @@ impl std::fmt::Display for ParseKVPairError {
 }
 
 impl std::error::Error for ParseKVPairError {}
+
+/// A `key=value` argument, such as `--param`. The value may contain `=`:
+/// only the first `=` splits.
+#[derive(Debug, Clone)]
+pub struct KVPair {
+    pub key: String,
+    pub value: String,
+}
 
 impl std::str::FromStr for KVPair {
     type Err = ParseKVPairError;

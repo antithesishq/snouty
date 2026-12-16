@@ -1531,9 +1531,9 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
     (200, lines.concat())
 }
 
-/// The coverage totals of a run, counted from its mock locations as the
-/// server counts them: a row for each function, file and module, of the
-/// kinds that the query asks for, in that order. The route filters by
+/// The coverage totals of a run, counted from its mock locations: for each
+/// module, its function rows, then its file rows, then its module row, of
+/// the kinds that the query asks for. The route filters by
 /// `module_id`, as the server does. A module that `MOCK_MODULES` does not
 /// list is named by its ID. A `Stream_Error` line passes through.
 fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {

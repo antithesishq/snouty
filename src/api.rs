@@ -86,7 +86,10 @@ pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 /// earliest release seen to serve them (orbitinghail, release 67.6).
 pub const MIN_COVERAGE_RELEASE: (u64, u64) = (67, 6);
 
-/// Only a run created on this release or later has coverage totals.
+/// Only a run created on this release or later has coverage totals. On
+/// orbitinghail, release 69.2, a run from 67.6 reports no locations in its
+/// totals, and runs from 68.1, 69.0 and 69.2 report the counts that their
+/// locations give.
 pub const MIN_COVERAGE_SUMMARY_RELEASE: (u64, u64) = (68, 1);
 
 /// The first tenant release whose execute-command API takes `container`.

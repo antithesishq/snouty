@@ -1,12 +1,11 @@
 //! `runs coverage`: the run's coverage, as a tree for each module of files,
 //! classes, functions and locations.
 //!
-//! The tree comes from one of two sources. Down to functions, it comes from
-//! the run's coverage totals, a row for each module, file and function, which
-//! arrive in no order, so they are all read before the first module prints.
-//! With every location (`--rollup none`), or for a run created before
-//! [`MIN_COVERAGE_SUMMARY_RELEASE`], it comes from the locations, which arrive
-//! by module, and each module prints before the next one is read.
+//! Down to functions, the tree comes from the run's coverage totals. The rows
+//! arrive in no order, so the command reads all of them before it prints.
+//! With `--rollup none`, or for a run created before
+//! [`MIN_COVERAGE_SUMMARY_RELEASE`], the tree comes from the locations. They
+//! arrive by module, and each module prints before the next one is read.
 //!
 //! Each module becomes a [`Module`] tree, then prints as text through
 //! [`tree::render`] or as one JSON line.
@@ -57,15 +56,14 @@ fn parse_location(json: Value) -> Result<Location> {
     Ok(Location::deserialize(json)?)
 }
 
-/// A row of the run's coverage totals.
 enum SummaryRow {
     Module(CoverageSummaryModule),
     File(CoverageSummaryFile),
     Function(CoverageSummaryFunction),
 }
 
-/// One row of the totals, by its `kind`, or `None` for a kind that the
-/// command did not ask for. A `Stream_Error` line fails.
+/// One row of the totals, by its `kind`, or `None` for another kind. A
+/// `Stream_Error` line fails.
 fn parse_summary_row(json: Value) -> Result<Option<SummaryRow>> {
     if let Some(message) = stream_error_message(&json) {
         return Err(mid_stream_error(message));
@@ -135,7 +133,7 @@ impl Add for Counts {
     }
 }
 
-/// The locations of `self` that are not in `other`, a part of it.
+/// `other` is a part of `self`. A larger `other` gives zero.
 impl Sub for Counts {
     type Output = Self;
 
@@ -230,7 +228,6 @@ impl Function {
                 location.address.parse::<u64>().ok(),
             )
         });
-        // The `first_reached` of the location that the run reached first.
         let first_reached = locations
             .iter()
             .filter_map(|location| location.first_reached.as_ref())
@@ -267,9 +264,9 @@ impl Class {
     }
 }
 
-/// The classes of a file's functions, each given with the API's class, if
-/// not empty, and its full name: the free functions first, then the classes by name, each
-/// with its functions by name.
+/// Group a file's functions by class. Each function comes with the API's
+/// class, `None` and never empty, and its full name. Free functions come
+/// first, then the classes by name, each with its functions by name.
 fn classes(functions: Vec<(Option<String>, Function)>) -> Vec<Class> {
     let mut classes: BTreeMap<Option<String>, Vec<Function>> = BTreeMap::new();
     for (class, function) in functions {
@@ -354,6 +351,7 @@ impl Module {
         let id = locations[0].module_id.clone();
         let label = labels.get(&id);
         // Without a catalog, no location has a position whatever the build.
+        // A module with no label counts as one with a catalog.
         let without_positions = label.is_none_or(|module| module.has_catalog)
             && locations
                 .iter()
@@ -381,8 +379,8 @@ impl Module {
 
     /// The locations that no file row counts form the file with no path, and
     /// those of a file that no function row counts form its function with
-    /// no name. Without function rows, each file is one such function, which
-    /// prints only below the file rollup.
+    /// no name. Without function rows, each file holds one such function,
+    /// which the file rollup does not print.
     fn from_summary(
         module: CoverageSummaryModule,
         files: Vec<CoverageSummaryFile>,
@@ -420,7 +418,6 @@ impl Module {
                         )
                     })
                     .collect();
-                // The locations of the file that none of its functions has.
                 let rest = counts - functions.iter().map(|(_, function)| function.counts).sum();
                 if rest.total > 0 {
                     functions.push((None, Function::counted(None, rest, None)));
@@ -1321,8 +1318,6 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
-    /// The locations that no file counts form the file with no path, and
-    /// those of a file that no function counts form its unnamed function.
     #[test]
     fn totals_put_uncounted_locations_in_unnamed_groups() {
         let module = Module::from_summary(

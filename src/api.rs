@@ -340,9 +340,8 @@ impl RunDetail {
     pub(crate) fn max_compute_hours(&self) -> Option<&str> {
         self.parameters
             .as_ref()?
-            .extra
-            .get(ANT_MAX_COMPUTE_HOURS)
-            .map(String::as_str)
+            .antithesis_max_compute_hours
+            .as_deref()
     }
 
     /// The setup timeout the run was launched with (`antithesis.setup_timeout`,
@@ -350,9 +349,8 @@ impl RunDetail {
     pub(crate) fn setup_timeout(&self) -> Option<&str> {
         self.parameters
             .as_ref()?
-            .extra
-            .get(ANT_SETUP_TIMEOUT)
-            .map(String::as_str)
+            .antithesis_setup_timeout
+            .as_deref()
     }
 
     /// The source the run was launched from (`antithesis.source`), if recorded.
@@ -2004,7 +2002,9 @@ fn launch_request(params: &Params) -> Result<generated::types::LaunchRequest> {
                 generated::types::ParamsAntithesisIsEphemeral::try_from(value)
                     .wrap_err("invalid antithesis.is_ephemeral value")?,
             )),
+            ANT_MAX_COMPUTE_HOURS => builder.antithesis_max_compute_hours(Some(value.to_string())),
             ANT_REPORT_RECIPIENTS => builder.antithesis_report_recipients(Some(value.to_string())),
+            ANT_SETUP_TIMEOUT => builder.antithesis_setup_timeout(Some(value.to_string())),
             ANT_SOURCE => builder.antithesis_source(Some(value.to_string())),
             _ => {
                 extra.insert(key.clone(), value.to_string());
@@ -3709,10 +3709,13 @@ mod tests {
         assert_eq!(
             operations,
             [
+                "get getCoverageEdges",
                 "get getCoverageLocations",
+                "get getLauncher",
                 "get getRegistry",
                 "get getRun",
                 "get getRunBuildLogs",
+                "get getRunCoverage",
                 "get getRunLogs",
                 "get getRunModule",
                 "get getRunProperty",
@@ -3720,6 +3723,7 @@ mod tests {
                 "get getUsageCap",
                 "get getUsageSummary",
                 "get getVersion",
+                "get listLaunchers",
                 "get listRunModuleInstances",
                 "get listRunModules",
                 "get listRunProperties",
@@ -3733,6 +3737,7 @@ mod tests {
                 "post search",
                 "post searchCount",
                 "post streamRunStatus",
+                "put setUsageCap",
             ],
             "openapi.json changed its method↔operation mapping; re-verify \
              that every GET is a pure read before trusting the retry gating"
@@ -3940,6 +3945,23 @@ mod tests {
         // User input stays strict: `--status` and `--param` refuse the value.
         assert!("paused".parse::<RunStatus>().is_err());
         assert!(generated::types::ParamsAntithesisIsEphemeral::try_from("sometimes").is_err());
+    }
+
+    #[test]
+    fn run_detail_reads_the_launch_budget_params() {
+        let run: RunDetail = serde_json::from_value(serde_json::json!({
+            "run_id": "run-1",
+            "status": "completed",
+            "created_at": "2025-03-20T02:00:00Z",
+            "launcher": "nightly",
+            "parameters": {
+                "antithesis.max_compute_hours": "24",
+                "antithesis.setup_timeout": "10",
+            },
+        }))
+        .unwrap();
+        assert_eq!(run.max_compute_hours(), Some("24"));
+        assert_eq!(run.setup_timeout(), Some("10"));
     }
 
     #[test]

@@ -22,6 +22,7 @@ pkgs.mkShell {
     typos
     shellcheck
     taplo
+    jq
     actionlint
     zizmor
     cargo-shear

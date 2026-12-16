@@ -295,7 +295,7 @@ mise trust
 ```
 mise run test           # the Rust tests (test:rust) and Python tests (test:scripts)
 mise run lint           # every lint that CI runs
-mise run fmt            # format the Rust, TOML, Nix and Python files
+mise run fmt            # format the Rust, TOML, Nix, Python and OpenAPI files
 mise tasks              # list the tasks, such as lint:zizmor
 ```
 

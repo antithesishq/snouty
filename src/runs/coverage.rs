@@ -4,6 +4,13 @@
 //! The locations arrive as NDJSON, by module. Each module becomes a
 //! [`Module`] tree, then prints as text through [`tree::render`] or as one
 //! JSON line, before the next module is read.
+//!
+//! A location can lack a file, a class or a function. At each level, the
+//! locations with no name there form one group with a `None` name. The JSON
+//! gives that group a null name, and the text calls it `(no file)`,
+//! `(no class)` or `(no function)`. The text skips the file or class level
+//! when the unnamed group is the only one at that level, so that its children
+//! take its place.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Write};
@@ -122,23 +129,22 @@ fn short_class(class: &str) -> &str {
     class.rsplit('.').next().unwrap_or(class)
 }
 
-/// The full name of the class of a location's function, and the function's
-/// name in it.
-fn split_class(location: &Location) -> (Option<String>, String) {
-    let function = &location.function;
-    if let Some(class) = location.class.as_deref().filter(|class| !class.is_empty()) {
-        return (Some(class.to_string()), function.clone());
+/// The full name of the class of a function, from the API's `class` or else
+/// from a demangled function name, and the function's name in it.
+fn split_class(class: Option<String>, function: String) -> (Option<String>, String) {
+    if class.is_some() {
+        return (class, function);
     }
     // A demangled `<Type>::rest` or `<Type as Trait>::rest`.
     let Some(close) = function
         .starts_with('<')
-        .then(|| top_level_matches(function, ">").next())
+        .then(|| top_level_matches(&function, ">").next())
         .flatten()
     else {
-        return (None, function.clone());
+        return (None, function);
     };
     let Some(rest) = function[close + 1..].strip_prefix("::") else {
-        return (None, function.clone());
+        return (None, function);
     };
     let inner = &function[1..close];
     let (class, function) = match top_level_matches(inner, " as ").next() {
@@ -156,12 +162,13 @@ fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
 }
 
 struct Function {
-    name: String,
+    /// `None` for the locations with no function.
+    name: Option<String>,
     locations: Vec<Location>,
 }
 
 impl Function {
-    fn new(name: String, mut locations: Vec<Location>) -> Self {
+    fn new(name: Option<String>, mut locations: Vec<Location>) -> Self {
         locations.sort_by_cached_key(|location| {
             (
                 none_last(location.begin_line),
@@ -182,7 +189,7 @@ impl Function {
 
     /// Source order: by the first line, with no line last, then by name.
     fn order(&self) -> impl Ord + '_ {
-        (none_last(self.first_line()), self.name.as_str())
+        (none_last(self.first_line()), self.name.as_deref())
     }
 
     /// The `first_reached` of the location that the run reached first.
@@ -237,17 +244,26 @@ impl File {
         // name in two classes, and two trait impls with one short name, like
         // `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay
         // apart.
-        let mut functions: BTreeMap<(Option<String>, String), Vec<Location>> = BTreeMap::new();
+        let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> =
+            BTreeMap::new();
         for location in locations {
-            let class = location.class.clone().filter(|class| !class.is_empty());
             functions
-                .entry((class, location.function.clone()))
+                .entry((
+                    location.class.clone().filter(|class| !class.is_empty()),
+                    location.function.clone(),
+                ))
                 .or_default()
                 .push(location);
         }
         let mut classes: BTreeMap<Option<String>, Vec<Function>> = BTreeMap::new();
-        for locations in functions.into_values() {
-            let (class, name) = split_class(&locations[0]);
+        for ((class, function), locations) in functions {
+            let (class, name) = match function {
+                Some(function) => {
+                    let (class, name) = split_class(class, function);
+                    (class, Some(name))
+                }
+                None => (class, None),
+            };
             classes
                 .entry(class)
                 .or_default()
@@ -442,7 +458,10 @@ enum Depth {
 }
 
 fn function_node(function: &Function, depth: &Depth) -> Node {
-    let label = vec![Span::new(sanitize(&function.name)).truncate(Truncate::end(MIN_LABEL))];
+    let label = vec![match &function.name {
+        Some(name) => Span::new(sanitize(name)).truncate(Truncate::end(MIN_LABEL)),
+        None => Span::new("(no function)").style(Style::new().dim()),
+    }];
     let body = match depth {
         Depth::Locations(table) => table.lines(&function.locations),
         _ => Vec::new(),
@@ -828,9 +847,13 @@ mod tests {
         if let Some(class) = class {
             json["class"] = json!(class);
         }
-        let (name, function) = split_class(&location(json));
-        let name = name.map(|full| (full.clone(), short_class(&full).to_string()));
-        (name, function)
+        let module = Module::new(vec![location(json)], &HashMap::new());
+        let class = &module.files[0].classes[0];
+        let name = class
+            .name
+            .clone()
+            .map(|full| (full.clone(), short_class(&full).to_string()));
+        (name, class.functions[0].name.clone().unwrap())
     }
 
     fn named(full: &str, short: &str, function: &str) -> (Option<(String, String)>, String) {
@@ -924,7 +947,11 @@ mod tests {
             .map(|class| {
                 (
                     class.name.as_deref().map(short_class),
-                    class.functions.iter().map(|f| f.name.as_str()).collect(),
+                    class
+                        .functions
+                        .iter()
+                        .map(|f| f.name.as_deref().unwrap())
+                        .collect(),
                 )
             })
             .collect();
@@ -968,7 +995,7 @@ mod tests {
         let functions = &module.files[0].classes[0].functions;
         let found: Vec<(&str, u64)> = functions
             .iter()
-            .map(|f| (f.name.as_str(), f.counts().total))
+            .map(|f| (f.name.as_deref().unwrap(), f.counts().total))
             .collect();
         assert_eq!(found, [("Error::custom", 1), ("Error::custom", 1)]);
     }
@@ -977,7 +1004,7 @@ mod tests {
     fn a_function_puts_its_locations_without_a_line_last() {
         let no_line = bare("9", "f", false);
         let function = Function::new(
-            "f".to_string(),
+            Some("f".to_string()),
             vec![no_line, at("f", 5, false), at("f", 3, false)],
         );
         let lines: Vec<Option<i64>> = function
@@ -1064,6 +1091,33 @@ mod tests {
             " 50.0%  1/2     module m\n\
              100.0%  1/1     ┣━━ f\n  \
              0.0%  0/1     ┗━━ g"
+        );
+    }
+
+    #[test]
+    fn locations_without_a_function_share_one_unnamed_function() {
+        let unnamed = |address: &str, reached: bool| Location {
+            function: None,
+            ..bare(address, "", reached)
+        };
+        let module = Module::new(
+            vec![
+                unnamed("1", true),
+                unnamed("2", false),
+                bare("3", "f", true),
+            ],
+            &HashMap::new(),
+        );
+        assert_eq!(
+            tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
+            " 66.7%  2/3     module m\n \
+             50.0%  1/2     ┣━━ (no function)\n\
+             100.0%  1/1     ┗━━ f"
+        );
+        let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
+        assert_eq!(
+            json["files"][0]["classes"][0]["functions"][0]["function"],
+            Value::Null
         );
     }
 

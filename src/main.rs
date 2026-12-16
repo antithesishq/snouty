@@ -115,7 +115,8 @@ async fn run(cli: Cli) -> Result<()> {
             tenant,
             registry,
             base_url,
-        } => cmd_login(tenant, registry, base_url, &settings?, output).await,
+            oauth,
+        } => cmd_login(tenant, registry, base_url, oauth, &settings?, output).await,
         Commands::Launch(args) => cmd_launch(args, &settings?, settings_path, output).await,
         Commands::Run(args) => {
             eprintln!("warning: `snouty run` is deprecated, use `snouty launch` instead");

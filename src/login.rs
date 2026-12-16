@@ -179,6 +179,7 @@ pub async fn cmd_login(
     tenant: Option<Tenant>,
     registry_flag: Option<Registry>,
     base_url_flag: Option<Url>,
+    oauth_flag: bool,
     current_settings: &Settings,
     output: OutputOptions,
 ) -> Result<()> {
@@ -186,6 +187,7 @@ pub async fn cmd_login(
         tenant,
         registry_flag,
         base_url_flag,
+        oauth_flag,
         current_settings,
         output,
         &InquirePrompter,
@@ -197,6 +199,7 @@ async fn do_cmd_login(
     tenant: Option<Tenant>,
     registry_flag: Option<Registry>,
     base_url_flag: Option<Url>,
+    oauth_flag: bool,
     current_settings: &Settings,
     OutputOptions { verbose, .. }: OutputOptions,
     prompter: &impl Prompter,
@@ -233,13 +236,14 @@ async fn do_cmd_login(
 
     let tenant_url = TenantUrl::new(current_settings, &tenant_to_use, base_url_flag);
 
-    let new_credentials = if interactive {
+    let new_credentials = if interactive || oauth_flag {
         let client = HttpClient::new(current_settings, verbose)?;
         prompt_for_auth(
             prompter,
             &client,
             &tenant_url,
             stored.as_ref().map(Tagged::value),
+            oauth_flag,
         )
         .await?
     } else {
@@ -638,12 +642,14 @@ impl std::fmt::Display for AuthSetupType {
 }
 
 /// Returns the credential to store, or `None` when the user skips, keeps
-/// `stored`, or declines to replace it. Signs in at `tenant_url`.
+/// `stored`, or declines to replace it. Signs in at `tenant_url`. With
+/// `oauth_flag`, signs in with single sign-on and asks nothing.
 async fn prompt_for_auth(
     prompter: &impl Prompter,
     client: &HttpClient,
     tenant_url: &TenantUrl<'_>,
     stored: Option<&AuthenticationInfo>,
+    oauth_flag: bool,
 ) -> Result<Option<PersistableCredentials>> {
     let url = &tenant_url.url;
     let oauth_config = fetch_cli_config(client, url, OAUTH_HTTP_TIMEOUT).await;
@@ -668,7 +674,9 @@ async fn prompt_for_auth(
 
     // Single sign-on leads the menu and is the default, unless an API key is
     // stored: then "log in again the same way" stays one keystroke.
-    let choice = if oauth_offered {
+    let choice = if oauth_flag {
+        Some(AuthSetupType::OAuth)
+    } else if oauth_offered {
         let options = [AuthSetupType::OAuth, AuthSetupType::ApiKey];
         let labels = options.iter().map(ToString::to_string).collect();
         prompter
@@ -702,7 +710,7 @@ async fn prompt_for_auth(
         }
         // Ask before the browser sign-in, so that a no costs the user no sign-in.
         Some(AuthSetupType::OAuth)
-            if !confirm_replacement(prompter, stored, AuthSetupType::OAuth)? =>
+            if !oauth_flag && !confirm_replacement(prompter, stored, AuthSetupType::OAuth)? =>
         {
             Ok(None)
         }
@@ -1712,6 +1720,7 @@ mod tests {
             None,
             None,
             None,
+            false,
             settings,
             OutputOptions::default(),
             prompter,
@@ -1730,6 +1739,7 @@ mod tests {
             Some("mytenant".parse().unwrap()),
             registry.map(|registry| registry.parse().unwrap()),
             None,
+            false,
             settings,
             OutputOptions::default(),
             prompter,
@@ -1911,6 +1921,7 @@ mod tests {
                 Some("mytenant".parse()?),
                 None,
                 None,
+                false,
                 &settings,
                 OutputOptions::default(),
                 &prompter,
@@ -1946,6 +1957,7 @@ mod tests {
             Some("mytenant".parse()?),
             None,
             None,
+            false,
             &settings,
             OutputOptions::default(),
             &prompter,
@@ -2536,6 +2548,38 @@ mod tests {
             prompter.prompts().last().map(String::as_str),
             Some("Replace your stored API key?")
         );
+        assert_eq!(env.credentials(), seeded);
+        Ok(())
+    }
+
+    /// `--oauth` asks nothing, and fails before it saves anything when the
+    /// tenant has not enabled single sign-on.
+    #[tokio::test]
+    async fn login_with_the_oauth_flag_fails_without_single_sign_on() -> Result<()> {
+        let env = LoginEnv::new();
+        let seeded = api_key_credentials(FAKE_API_KEY_A);
+        env.seed(".config/snouty/credentials.toml", &seeded);
+        let settings = env.resolve_settings()?;
+        let prompter = Script::default().build();
+
+        let err = do_cmd_login(
+            Some("mytenant".parse()?),
+            None,
+            None,
+            true,
+            &settings,
+            OutputOptions::default(),
+            &prompter,
+        )
+        .await
+        .expect_err("a tenant without single sign-on");
+
+        assert!(
+            err.to_string().contains("has not enabled OAuth login"),
+            "{err:#}"
+        );
+        assert!(prompter.prompts().is_empty(), "{:?}", prompter.prompts());
+        assert_eq!(env.settings(), "");
         assert_eq!(env.credentials(), seeded);
         Ok(())
     }

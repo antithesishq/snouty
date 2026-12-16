@@ -10,6 +10,11 @@ Information not provided via args is asked for at the terminal. Without a
 terminal, login checks the credential that other commands use, such as
 ANTITHESIS_API_KEY, and stores no credential.
 
+Use --oauth to sign in with single sign-on without the credential menu. Login
+prints a sign-in URL, tries to open it in your browser, and waits until you sign
+in. It replaces a stored credential without a question. --oauth also works
+without a terminal, so an agent can run login while you sign in at the computer.
+
 Usually login saves the registry that your tenant reports,
 `registry.<tenant>.antithesis.com`, and you do not need --registry. When another
 registry is saved for the tenant, login asks whether to replace it, and the
@@ -29,6 +34,7 @@ directory.
 
 Examples:
   snouty login
+  snouty login --tenant "mytenant" --oauth
   snouty login --tenant "mytenant" --registry "registry.example.com/team"
 
 Usage: snouty login [OPTIONS]
@@ -44,6 +50,10 @@ Options:
       --base-url <BASE_URL>
           The URL to sign in at, in place of https://<tenant>.antithesis.com.
           Login saves it as the base_url setting
+
+      --oauth
+          Sign in with single sign-on (OAuth) without the credential menu, also
+          without a terminal
 
   -h, --help
           Print help (see a summary with '-h')

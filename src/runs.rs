@@ -4888,25 +4888,14 @@ mod tests {
         description: Option<&str>,
     ) -> RunSummary {
         let parameters = if test_name.is_some() || description.is_some() {
-            let mut extra = std::collections::HashMap::new();
+            let mut params = serde_json::Map::new();
             if let Some(name) = test_name {
-                extra.insert("antithesis.test_name".to_string(), name.to_string());
+                params.insert("antithesis.test_name".into(), name.into());
             }
-            Some(crate::api::RunParams {
-                antithesis_config_image: None,
-                antithesis_description: description.map(str::to_string),
-                antithesis_duration: None,
-                antithesis_fault_exclusions: None,
-                antithesis_fault_tolerance: None,
-                antithesis_filter_logs_matching: None,
-                antithesis_filter_source_matching: None,
-                antithesis_images: None,
-                antithesis_is_ephemeral: None,
-                antithesis_performance_tier: None,
-                antithesis_report_recipients: None,
-                antithesis_source: None,
-                extra,
-            })
+            if let Some(description) = description {
+                params.insert("antithesis.description".into(), description.into());
+            }
+            Some(serde_json::from_value(params.into()).unwrap())
         } else {
             None
         };

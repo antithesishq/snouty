@@ -54,6 +54,7 @@ fn generate_api_client(out_dir: &Path) {
     drop_property_description(&mut spec_value);
     untype_prefixed_params(&mut spec_value);
     drop_launch_status_code(&mut spec_value);
+    keep_string_launch_params(&mut spec_value);
     mark_vtime_schema(&mut spec_value);
     for &(param, schema) in LAUNCH_ENUM_PARAMS {
         open_param_enum(&mut spec_value, param, schema);
@@ -441,6 +442,23 @@ fn drop_launch_status_code(spec: &mut serde_json::Value) {
             .and_then(serde_json::Value::as_object_mut)
             .and_then(|properties| properties.remove("statusCode"));
     }
+}
+
+/// Type the launch request's params as `Params`, which sends every value as
+/// a string, as snouty did before the spec added `Launch_Params`. That type
+/// sends a number for `antithesis.duration` and a boolean for
+/// `antithesis.is_ephemeral`, which released tenants have not been checked
+/// against.
+fn keep_string_launch_params(spec: &mut serde_json::Value) {
+    let target = spec
+        .pointer_mut("/components/schemas/Launch_Request/properties/params/allOf/0/$ref")
+        .expect("openapi spec has no Launch_Request params ref; update `keep_string_launch_params`");
+    assert_eq!(
+        target, "#/components/schemas/Launch_Params",
+        "Launch_Request no longer refers to Launch_Params; update or delete \
+         `keep_string_launch_params` in build.rs"
+    );
+    *target = serde_json::json!("#/components/schemas/Params");
 }
 
 /// The spec omits `antithesis.test_name` from `MVD_Params`, but

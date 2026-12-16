@@ -3709,10 +3709,13 @@ mod tests {
         assert_eq!(
             operations,
             [
+                "get getCoverageEdges",
                 "get getCoverageLocations",
+                "get getLauncher",
                 "get getRegistry",
                 "get getRun",
                 "get getRunBuildLogs",
+                "get getRunCoverage",
                 "get getRunLogs",
                 "get getRunModule",
                 "get getRunProperty",
@@ -3720,6 +3723,7 @@ mod tests {
                 "get getUsageCap",
                 "get getUsageSummary",
                 "get getVersion",
+                "get listLaunchers",
                 "get listRunModuleInstances",
                 "get listRunModules",
                 "get listRunProperties",
@@ -3733,6 +3737,7 @@ mod tests {
                 "post search",
                 "post searchCount",
                 "post streamRunStatus",
+                "put setUsageCap",
             ],
             "openapi.json changed its method↔operation mapping; re-verify \
              that every GET is a pure read before trusting the retry gating"

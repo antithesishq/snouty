@@ -415,6 +415,9 @@ fn debug_typed_params(args: &DebugArgs) -> Params {
     if let Some(duration) = args.duration {
         params.insert(ANT_DEBUGGING_DURATION, duration.whole_minutes().to_string());
     }
+    if let Some(hours) = args.max_compute_hours {
+        params.insert(ANT_MAX_COMPUTE_HOURS, hours.to_string());
+    }
     if let Some(title) = &args.title {
         params.insert(ANT_TEST_NAME, title.as_str());
     }

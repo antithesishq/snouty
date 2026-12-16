@@ -785,6 +785,12 @@ pub struct DebugArgs {
     )]
     pub duration: Option<HumanDuration>,
 
+    /// Compute hours that the session may use, in place of --duration. The
+    /// session usually runs on 48 cores, so 48 compute hours is about one
+    /// hour. The server raises a value below 16 to 16.
+    #[arg(long, value_parser = parse_compute_hours, conflicts_with = "duration")]
+    pub max_compute_hours: Option<u32>,
+
     /// Debugging session title, shown as the test name in the run list
     #[arg(long)]
     pub title: Option<String>,

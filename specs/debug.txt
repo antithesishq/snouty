@@ -113,6 +113,16 @@ mock-runs-server
 snouty debug --input-hash 5181922178177328213 --run-id run-1 --vtime 1234567890
 ! stderr 'antithesis.debugging.duration'
 
+# --max-compute-hours sends antithesis.max_compute_hours, and conflicts
+#    with --duration.
+mock-runs-server
+snouty debug --input-hash 5181922178177328213 --run-id run-1 --vtime 1234567890 --max-compute-hours 96
+stderr '"antithesis.max_compute_hours": "96"'
+! stderr 'antithesis.debugging.duration'
+! snouty debug --input-hash 5181922178177328213 --run-id run-1 --vtime 1234567890 --max-compute-hours 96 --duration 1h
+stderr 'cannot be used with'
+! stderr 'Requesting the Antithesis multiverse debugger'
+
 # --param adds custom parameters to the session. Unknown keys, antithesis.*
 #    or user-defined, pass through. snouty redacts sensitive values in the
 #    printed parameters.

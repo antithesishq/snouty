@@ -2029,7 +2029,6 @@ const MOMENT_NOT_WARM: [&str; 3] = [
 enum ExecRejection {
     MissingSource,
     ColdMoment,
-    /// The moment's run is on a different performance tier than the live run.
     TierMismatch,
     /// A rewarm did not finish, or the source is not the moment's run.
     BadRewarm,
@@ -5379,9 +5378,6 @@ mod tests {
             );
         }
 
-        // A source on another tier is rejected before any rewarm. The
-        // suggestion starts a debugging session from the source, which is on
-        // the source's tier.
         #[test]
         fn a_source_on_another_tier_suggests_a_debugging_session() {
             let source = RewarmSource::Run("src-1".parse().unwrap());

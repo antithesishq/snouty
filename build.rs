@@ -391,9 +391,9 @@ fn drop_property_description(spec: &mut serde_json::Value) {
 }
 
 /// Keep the `attrs.*`, `run.*`, `vcs.*` and `antithesis.integrations.*` run
-/// parameters in the `extra` map of the generated `Params`. snouty reads them
-/// by key from that map, and `attrs.<NAME>` and
-/// `antithesis.integrations.<TYPE>.token` name patterns, not keys.
+/// parameters in the `extra` map of the generated `Params`. snouty reads the
+/// `attrs.*` and `vcs.*` values by key from that map, and the spec keys with
+/// `<NAME>` or `<TYPE>` name patterns, not keys.
 fn untype_prefixed_params(spec: &mut serde_json::Value) {
     let properties = spec
         .pointer_mut("/components/schemas/Params/properties")
@@ -446,10 +446,9 @@ fn drop_launch_status_code(spec: &mut serde_json::Value) {
 }
 
 /// Type the launch request's params as `Params`, which sends every value as
-/// a string, as snouty did before the spec added `Launch_Params`. That type
-/// sends a number for `antithesis.duration` and a boolean for
-/// `antithesis.is_ephemeral`, which released tenants have not been checked
-/// against.
+/// a string. `Launch_Params` sends a number for `antithesis.duration` and a
+/// boolean for `antithesis.is_ephemeral`, and no released tenant is known to
+/// accept them.
 fn keep_string_launch_params(spec: &mut serde_json::Value) {
     let target = spec
         .pointer_mut("/components/schemas/Launch_Request/properties/params/allOf/0/$ref")

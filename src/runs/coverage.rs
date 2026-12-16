@@ -122,26 +122,27 @@ fn short_class(class: &str) -> &str {
     class.rsplit('.').next().unwrap_or(class)
 }
 
-/// The full name of the class of a location's function, and the function's
-/// name in it, or `None` for a location with no function.
-fn split_class(location: &Location) -> (Option<String>, Option<String>) {
-    let class = location.class.as_deref().filter(|class| !class.is_empty());
-    let Some(function) = &location.function else {
-        return (class.map(str::to_string), None);
-    };
-    if let Some(class) = class {
-        return (Some(class.to_string()), Some(function.clone()));
+/// The API's class of a location, or `None` for none or an empty one.
+fn class_name(location: &Location) -> Option<String> {
+    location.class.clone().filter(|class| !class.is_empty())
+}
+
+/// The full name of the class of a function, from the API's `class` or else
+/// from a demangled function name, and the function's name in it.
+fn split_class(class: Option<String>, function: String) -> (Option<String>, String) {
+    if class.is_some() {
+        return (class, function);
     }
     // A demangled `<Type>::rest` or `<Type as Trait>::rest`.
     let Some(close) = function
         .starts_with('<')
-        .then(|| top_level_matches(function, ">").next())
+        .then(|| top_level_matches(&function, ">").next())
         .flatten()
     else {
-        return (None, Some(function.clone()));
+        return (None, function);
     };
     let Some(rest) = function[close + 1..].strip_prefix("::") else {
-        return (None, Some(function.clone()));
+        return (None, function);
     };
     let inner = &function[1..close];
     let (class, function) = match top_level_matches(inner, " as ").next() {
@@ -151,7 +152,7 @@ fn split_class(location: &Location) -> (Option<String>, Option<String>) {
         }
         None => (inner, rest.to_string()),
     };
-    (Some(class.to_string()), Some(function))
+    (Some(class.to_string()), function)
 }
 
 fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
@@ -241,17 +242,23 @@ impl File {
         // name in two classes, and two trait impls with one short name, like
         // `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay
         // apart.
-        let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> = BTreeMap::new();
+        let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> =
+            BTreeMap::new();
         for location in locations {
-            let class = location.class.clone().filter(|class| !class.is_empty());
             functions
-                .entry((class, location.function.clone()))
+                .entry((class_name(&location), location.function.clone()))
                 .or_default()
                 .push(location);
         }
         let mut classes: BTreeMap<Option<String>, Vec<Function>> = BTreeMap::new();
-        for locations in functions.into_values() {
-            let (class, name) = split_class(&locations[0]);
+        for ((class, function), locations) in functions {
+            let (class, name) = match function {
+                Some(function) => {
+                    let (class, name) = split_class(class, function);
+                    (class, Some(name))
+                }
+                None => (class, None),
+            };
             classes
                 .entry(class)
                 .or_default()
@@ -835,9 +842,10 @@ mod tests {
         if let Some(class) = class {
             json["class"] = json!(class);
         }
-        let (name, function) = split_class(&location(json));
+        let location = location(json);
+        let (name, function) = split_class(class_name(&location), location.function.unwrap());
         let name = name.map(|full| (full.clone(), short_class(&full).to_string()));
-        (name, function.expect("the location has a function"))
+        (name, function)
     }
 
     fn named(full: &str, short: &str, function: &str) -> (Option<(String, String)>, String) {
@@ -931,7 +939,11 @@ mod tests {
             .map(|class| {
                 (
                     class.name.as_deref().map(short_class),
-                    class.functions.iter().map(|f| f.name.as_deref().unwrap()).collect(),
+                    class
+                        .functions
+                        .iter()
+                        .map(|f| f.name.as_deref().unwrap())
+                        .collect(),
                 )
             })
             .collect();
@@ -1076,13 +1088,16 @@ mod tests {
 
     #[test]
     fn locations_without_a_function_share_one_unnamed_function() {
-        let unnamed = |address: &str, reached: bool| {
-            let mut location = bare(address, "", reached);
-            location.function = None;
-            location
+        let unnamed = |address: &str, reached: bool| Location {
+            function: None,
+            ..bare(address, "", reached)
         };
         let module = Module::new(
-            vec![unnamed("1", true), unnamed("2", false), bare("3", "f", true)],
+            vec![
+                unnamed("1", true),
+                unnamed("2", false),
+                bare("3", "f", true),
+            ],
             &HashMap::new(),
         );
         assert_eq!(
@@ -1092,7 +1107,10 @@ mod tests {
              100.0%  1/1     ┗━━ f"
         );
         let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
-        assert_eq!(json["files"][0]["classes"][0]["functions"][0]["function"], Value::Null);
+        assert_eq!(
+            json["files"][0]["classes"][0]["functions"][0]["function"],
+            Value::Null
+        );
     }
 
     #[test]

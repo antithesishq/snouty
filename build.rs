@@ -452,7 +452,9 @@ fn drop_launch_status_code(spec: &mut serde_json::Value) {
 fn keep_string_launch_params(spec: &mut serde_json::Value) {
     let target = spec
         .pointer_mut("/components/schemas/Launch_Request/properties/params/allOf/0/$ref")
-        .expect("openapi spec has no Launch_Request params ref; update `keep_string_launch_params`");
+        .expect(
+            "openapi spec has no Launch_Request params ref; update `keep_string_launch_params`",
+        );
     assert_eq!(
         target, "#/components/schemas/Launch_Params",
         "Launch_Request no longer refers to Launch_Params; update or delete \

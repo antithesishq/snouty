@@ -2114,7 +2114,7 @@ fn explain_exec_error(
             rewarm_flag(source)
         )),
         (ExecRejection::TierMismatch, Some(source)) => user_error(format!(
-            "{source} is on a different performance tier than run {run_id}"
+            "moment {input_hash} from {source} is on a different performance tier than run {run_id}"
         ))
         .suggestion(debug_suggestion()),
         // Any other 400: the server's text is the only detail, so the error
@@ -5394,7 +5394,7 @@ mod tests {
             );
             assert_eq!(
                 err.to_string(),
-                "run src-1 is on a different performance tier than run run-1"
+                "moment -123 from run src-1 is on a different performance tier than run run-1"
             );
             let debug = format!("{err:?}");
             assert!(

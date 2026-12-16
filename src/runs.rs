@@ -290,7 +290,7 @@ pub async fn cmd_runs(
         }
         Some(RunsCommands::Usage(args)) => usage::cmd_runs_usage(args, settings, output).await,
         Some(RunsCommands::Coverage(args)) => {
-            coverage::cmd_runs_coverage(args, settings, output.verbose).await
+            coverage::cmd_runs_coverage(args, settings, output).await
         }
         Some(RunsCommands::Modules { run_id, detail }) => {
             modules::cmd_runs_modules(&run_id, detail, settings, output).await

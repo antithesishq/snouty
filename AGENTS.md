@@ -96,8 +96,15 @@ All code must be simple and idiomatic.
 Simple code is code whose behavior is obvious from reading it once. Aim for
 that over brevity or reuse.
 
-- Order a module top to bottom: define a type or function before the code
-  that uses it, so the file reads in one pass.
+- Order a module top to bottom: define each type, function and constant
+  before the code that references it, so a reviewer reads the file once, top
+  to bottom, with no forward jumps. Put the main public function last, before
+  the test module. Apply this to each file that you add or rewrite, test
+  modules included. Do not reorder an existing file only for this rule.
+- Put each `impl` block in the file that defines its type, directly after the
+  type or after another `impl` of it, with no other item between them. A
+  type generated in another module, or a trait or method that only tests use,
+  is the exception. Fix the impls in each file that you change.
 - Give a general-purpose renderer or utility (a tree, a table) its own module,
   with no domain types, so other commands can use it.
 - Give data a type that names it. A struct with named fields, not a tuple or

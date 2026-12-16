@@ -109,6 +109,12 @@ stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
 stderr '^> GET .*/coverage/locations$'
 ! stderr '/coverage\?'
 
+# A tenant without coverage totals shows the tree from the locations.
+snouty --verbose runs coverage 8a1f3c5e7b9d2046e8c1a3f5b7d9e0c2-68-1
+stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
+stderr -count=1 '^> GET .*/coverage\?kind=module&kind=file$'
+stderr '^> GET .*/coverage/locations$'
+
 # A Stream_Error line fails the command, from the totals or the locations.
 ! snouty --json runs coverage run-stream-error
 stderr 'the server reported an error mid-stream: mock stream failure'

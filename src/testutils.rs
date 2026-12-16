@@ -1268,6 +1268,7 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
     ("run-stream-cut", "in_progress", Some("Ready")),
     (MOCK_OLD_RELEASE_RUN, "in_progress", None),
     (MOCK_PRE_COVERAGE_SUMMARY_RUN, "completed", None),
+    (MOCK_NO_COVERAGE_SUMMARY_ROUTE_RUN, "completed", None),
 ];
 
 /// An in-progress run from a release before `MIN_SEARCH_RELEASE`, whose
@@ -1277,11 +1278,20 @@ pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-
 
 /// A run from release 67.6, before `MIN_COVERAGE_SUMMARY_RELEASE`. It has the
 /// locations and modules of run-1.
-pub(crate) const MOCK_PRE_COVERAGE_SUMMARY_RUN: &str = "5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6";
+const MOCK_PRE_COVERAGE_SUMMARY_RUN: &str = "5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6";
+
+/// A run from release 68.1 on a tenant without the coverage totals route.
+/// It has the locations and modules of run-1.
+const MOCK_NO_COVERAGE_SUMMARY_ROUTE_RUN: &str = "8a1f3c5e7b9d2046e8c1a3f5b7d9e0c2-68-1";
 
 /// Whether `run_id` has the coverage locations and modules of run-1.
 fn mock_run_has_coverage(run_id: &str) -> bool {
-    mock_run_known(run_id) || run_id == MOCK_PRE_COVERAGE_SUMMARY_RUN
+    mock_run_known(run_id)
+        || [
+            MOCK_PRE_COVERAGE_SUMMARY_RUN,
+            MOCK_NO_COVERAGE_SUMMARY_ROUTE_RUN,
+        ]
+        .contains(&run_id)
 }
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {
@@ -1541,6 +1551,10 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
 
     use indexmap::IndexMap;
     use serde_json::{Value, json};
+
+    if run_id == MOCK_NO_COVERAGE_SUMMARY_ROUTE_RUN {
+        return (404, MOCK_BARE_404_BODY.to_string());
+    }
 
     let (status, body) = mock_route_coverage_locations(run_id, query);
     if status != 200 {

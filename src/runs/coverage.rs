@@ -3,8 +3,9 @@
 //!
 //! Down to functions, the tree comes from the run's coverage totals. The rows
 //! arrive in no order, so the command reads all of them before it prints.
-//! With `--rollup none`, or for a run created before
-//! [`MIN_COVERAGE_SUMMARY_RELEASE`], the tree comes from the locations. They
+//! With `--rollup none`, for a run created before
+//! [`MIN_COVERAGE_SUMMARY_RELEASE`], or on a tenant without the totals, the
+//! tree comes from the locations. They
 //! arrive by module, and each module prints before the next one is read.
 //!
 //! Each module becomes a [`Module`] tree, then prints as text through
@@ -24,7 +25,7 @@ use std::ops::{Add, Sub};
 use std::pin::pin;
 
 use color_eyre::Section;
-use color_eyre::eyre::{Report, Result};
+use color_eyre::eyre::{Report, Result, eyre};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
 use indexmap::IndexMap;
@@ -62,9 +63,9 @@ enum SummaryRow {
     Function(CoverageSummaryFunction),
 }
 
-/// One row of the totals, by its `kind`, or `None` for another kind. A
+/// One row of the totals, by its `kind`, which the request asks for. A
 /// `Stream_Error` line fails.
-fn parse_summary_row(json: Value) -> Result<Option<SummaryRow>> {
+fn parse_summary_row(json: Value) -> Result<SummaryRow> {
     if let Some(message) = stream_error_message(&json) {
         return Err(mid_stream_error(message));
     }
@@ -72,9 +73,9 @@ fn parse_summary_row(json: Value) -> Result<Option<SummaryRow>> {
         Some("module") => SummaryRow::Module(CoverageSummaryModule::deserialize(json)?),
         Some("file") => SummaryRow::File(CoverageSummaryFile::deserialize(json)?),
         Some("function") => SummaryRow::Function(CoverageSummaryFunction::deserialize(json)?),
-        _ => return Ok(None),
+        kind => return Err(eyre!("unexpected coverage row kind {kind:?}")),
     };
-    Ok(Some(row))
+    Ok(row)
 }
 
 /// The locations reached, of all the locations.
@@ -264,12 +265,18 @@ impl Class {
     }
 }
 
-/// Group a file's functions by class. Each function comes with the API's
-/// class, `None` and never empty, and its full name. Free functions come
-/// first, then the classes by name, each with its functions by name.
-fn classes(functions: Vec<(Option<String>, Function)>) -> Vec<Class> {
+/// A function with its full name, and the API's class of it: `None`, never
+/// empty, for a free function.
+struct ClassFunction {
+    class: Option<String>,
+    function: Function,
+}
+
+/// Group a file's functions by class. Free functions come first, then the
+/// classes by name, each with its functions by name.
+fn classes(functions: Vec<ClassFunction>) -> Vec<Class> {
     let mut classes: BTreeMap<Option<String>, Vec<Function>> = BTreeMap::new();
-    for (class, function) in functions {
+    for ClassFunction { class, function } in functions {
         let (class, name) = match function.name {
             Some(name) => {
                 let (class, name) = split_class(class, name);
@@ -289,6 +296,12 @@ fn classes(functions: Vec<(Option<String>, Function)>) -> Vec<Class> {
             Class { name, functions }
         })
         .collect()
+}
+
+/// The counts of a row of the totals, and when the run first reached it.
+struct Tally {
+    counts: Counts,
+    first_reached: Option<FirstReached>,
 }
 
 struct File {
@@ -318,8 +331,9 @@ impl File {
         let classes = classes(
             functions
                 .into_iter()
-                .map(|((class, name), locations)| {
-                    (class, Function::from_locations(name, locations))
+                .map(|((class, name), locations)| ClassFunction {
+                    class,
+                    function: Function::from_locations(name, locations),
                 })
                 .collect(),
         );
@@ -379,7 +393,8 @@ impl Module {
 
     /// The locations that no file row counts form the file with no path, and
     /// those of a file that no function row counts form its function with
-    /// no name. Without function rows, each file holds one such function,
+    /// no name. Such a group has the `first_reached` of its parent row when
+    /// it holds all of the parent's locations. Without function rows, each file holds one such function,
     /// which the file rollup does not print.
     fn from_summary(
         module: CoverageSummaryModule,
@@ -394,37 +409,56 @@ impl Module {
                 .push(function);
         }
         let counts = Counts::from(&module.locations);
-        let mut paths: BTreeMap<Option<String>, Counts> = files
+        let mut paths: BTreeMap<Option<String>, Tally> = files
             .into_iter()
-            .map(|file| (Some(file.path), Counts::from(&file.locations)))
+            .map(|file| {
+                let tally = Tally {
+                    counts: Counts::from(&file.locations),
+                    first_reached: file.first_reached,
+                };
+                (Some(file.path), tally)
+            })
             .collect();
-        let rest = counts - paths.values().copied().sum();
+        let rest = counts - paths.values().map(|tally| tally.counts).sum();
         if rest.total > 0 {
-            paths.insert(None, rest);
+            let first_reached = module.first_reached.filter(|_| rest.total == counts.total);
+            paths.insert(
+                None,
+                Tally {
+                    counts: rest,
+                    first_reached,
+                },
+            );
         }
         let files = paths
             .into_iter()
-            .map(|(path, counts)| {
-                let mut functions: Vec<(Option<String>, Function)> = by_file
+            .map(|(path, tally)| {
+                let mut functions: Vec<ClassFunction> = by_file
                     .remove(&path)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|row| {
-                        let class = row.class.filter(|class| !class.is_empty());
-                        let counts = Counts::from(&row.locations);
-                        (
-                            class,
-                            Function::counted(Some(row.name), counts, row.first_reached),
-                        )
+                    .map(|row| ClassFunction {
+                        class: row.class.filter(|class| !class.is_empty()),
+                        function: Function::counted(
+                            Some(row.name),
+                            Counts::from(&row.locations),
+                            row.first_reached,
+                        ),
                     })
                     .collect();
-                let rest = counts - functions.iter().map(|(_, function)| function.counts).sum();
+                let rest = tally.counts - functions.iter().map(|f| f.function.counts).sum();
                 if rest.total > 0 {
-                    functions.push((None, Function::counted(None, rest, None)));
+                    let first_reached = tally
+                        .first_reached
+                        .filter(|_| rest.total == tally.counts.total);
+                    functions.push(ClassFunction {
+                        class: None,
+                        function: Function::counted(None, rest, first_reached),
+                    });
                 }
                 File {
                     path,
-                    counts,
+                    counts: tally.counts,
                     classes: classes(functions),
                 }
             })
@@ -817,47 +851,53 @@ async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, Cov
     })
 }
 
-/// The modules of the run's coverage totals, down to `rollup`: of
-/// `module_id`, or of every module, in the order of their rows.
+/// The modules of the run's coverage totals, down to `rollup`: a request
+/// for each module ID, `None` for every module, and each module in the
+/// order of its row. `None` when the tenant has no totals route, which
+/// answers 404 for a run that exists.
 async fn summary_modules(
     api: &AntithesisApi,
     run_id: &str,
-    module_id: Option<&str>,
+    module_ids: &[Option<&str>],
     rollup: CoverageRollup,
-) -> Result<Vec<Module>> {
+) -> Result<Option<Vec<Module>>> {
     let mut kinds = vec![GetRunCoverageKindItem::Module, GetRunCoverageKindItem::File];
     if rollup == CoverageRollup::Function {
         kinds.push(GetRunCoverageKindItem::Function);
     }
-    let mut rows = api
-        .get_run_coverage(run_id, module_id, &kinds)
-        .await?
-        .untag();
     let mut modules = Vec::new();
     let mut files: HashMap<String, Vec<CoverageSummaryFile>> = HashMap::new();
     let mut functions: HashMap<String, Vec<CoverageSummaryFunction>> = HashMap::new();
-    while let Some(row) = rows.try_next().await? {
-        match parse_summary_row(row)? {
-            Some(SummaryRow::Module(module)) => modules.push(module),
-            Some(SummaryRow::File(mut file)) => files
-                .entry(std::mem::take(&mut file.module_id))
-                .or_default()
-                .push(file),
-            Some(SummaryRow::Function(mut function)) => functions
-                .entry(std::mem::take(&mut function.module_id))
-                .or_default()
-                .push(function),
-            None => {}
+    for (index, &module_id) in module_ids.iter().enumerate() {
+        let mut rows = match api.get_run_coverage(run_id, module_id, &kinds).await {
+            Ok(rows) => rows.untag(),
+            Err(err) if index == 0 && api_error_status(&err) == Some(404) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        while let Some(row) = rows.try_next().await? {
+            match parse_summary_row(row)? {
+                SummaryRow::Module(module) => modules.push(module),
+                SummaryRow::File(mut file) => files
+                    .entry(std::mem::take(&mut file.module_id))
+                    .or_default()
+                    .push(file),
+                SummaryRow::Function(mut function) => functions
+                    .entry(std::mem::take(&mut function.module_id))
+                    .or_default()
+                    .push(function),
+            }
         }
     }
-    Ok(modules
-        .into_iter()
-        .map(|module| {
-            let files = files.remove(&module.module_id).unwrap_or_default();
-            let functions = functions.remove(&module.module_id).unwrap_or_default();
-            Module::from_summary(module, files, functions)
-        })
-        .collect())
+    Ok(Some(
+        modules
+            .into_iter()
+            .map(|module| {
+                let files = files.remove(&module.module_id).unwrap_or_default();
+                let functions = functions.remove(&module.module_id).unwrap_or_default();
+                Module::from_summary(module, files, functions)
+            })
+            .collect(),
+    ))
 }
 
 pub(super) async fn cmd_runs_coverage(
@@ -884,11 +924,17 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    let requests = stream::iter(requests);
-    let modules = if rollup == CoverageRollup::None
-        || !run.created_on_or_after(MIN_COVERAGE_SUMMARY_RELEASE)
+    let totals = if rollup != CoverageRollup::None
+        && run.created_on_or_after(MIN_COVERAGE_SUMMARY_RELEASE)
     {
-        let locations = requests
+        summary_modules(api, run_id, &requests, rollup).await?
+    } else {
+        None
+    };
+    let modules = if let Some(totals) = totals {
+        stream::iter(totals.into_iter().map(Ok)).left_stream()
+    } else {
+        let locations = stream::iter(requests)
             .then(|module_id| async move {
                 match api.get_coverage_locations(run_id, module_id).await {
                     Ok(locations) => Ok(locations.untag()),
@@ -902,12 +948,6 @@ pub(super) async fn cmd_runs_coverage(
         stream::iter(first?.map(Ok))
             .chain(groups)
             .map_ok(move |locations| Module::from_locations(locations, &labels))
-            .left_stream()
-    } else {
-        requests
-            .then(|module_id| summary_modules(api, run_id, module_id, rollup))
-            .map_ok(|modules| stream::iter(modules.into_iter().map(Ok)))
-            .try_flatten()
             .right_stream()
     };
     let mut modules = pin!(modules);
@@ -947,7 +987,7 @@ pub(super) async fn cmd_runs_coverage(
             sanitize(&module_id)
         );
     }
-    let status = api.get_run(run_id).await?.untag().status;
+    let status = &run.status;
     eprintln!(
         "{} · {} reached · run {}",
         count(counts.total, "location"),
@@ -1381,5 +1421,39 @@ mod tests {
         assert!(without_positions(label(true)));
         assert!(without_positions(HashMap::new()));
         assert!(!without_positions(label(false)));
+    }
+
+    /// A group that holds all of its parent's locations has the parent's
+    /// `first_reached`; a part of them has none.
+    #[test]
+    fn an_unnamed_group_has_the_first_reached_of_a_whole_parent() {
+        let reached = json!({"run_seconds": 5.0, "moment": {"input_hash": "h", "vtime": "1.5"}});
+        let module = Module::from_summary(
+            summary_module(json!({
+                "kind": "module", "module_id": "m", "name": "app", "has_catalog": false,
+                "locations": {"total": 3, "covered": 1}, "first_reached": reached,
+            })),
+            Vec::new(),
+            Vec::new(),
+        );
+        let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
+        let function = &json["files"][0]["classes"][0]["functions"][0];
+        assert_eq!(function["function"], Value::Null);
+        assert_eq!(function["first_reached"]["run_seconds"], 5.0);
+
+        let mut file = summary_file("a.rs", 1, 3);
+        file.first_reached = serde_json::from_value(reached).unwrap();
+        let module = Module::from_summary(
+            summary_module(json!({
+                "kind": "module", "module_id": "m", "name": "app", "has_catalog": true,
+                "locations": {"total": 3, "covered": 1},
+            })),
+            vec![file],
+            vec![summary_function(Some("a.rs"), "f", 1, 2)],
+        );
+        let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
+        let unnamed = &json["files"][0]["classes"][0]["functions"][0];
+        assert_eq!(unnamed["function"], Value::Null);
+        assert!(unnamed.get("first_reached").is_none());
     }
 }

@@ -8,66 +8,25 @@
 
 mod support;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use snouty::testutils::api_key_credentials;
-use snouty::testutils::fake_secrets::{
-    FAKE_ACCESS_TOKEN_A, FAKE_API_KEY_A, FAKE_OAUTH_CODE, FAKE_OAUTH_FLOW_TOKEN,
-    FAKE_REFRESH_TOKEN_A,
-};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use snouty::testutils::fake_secrets::{FAKE_ACCESS_TOKEN_A, FAKE_API_KEY_A};
 
 /// Without a terminal, `--oauth` signs in with single sign-on, and replaces a
 /// stored API key without a question.
 #[test]
 fn the_oauth_flag_signs_in_without_a_terminal() {
-    // wiremock serves from its own thread. The runtime only mounts the mocks
-    // and reads the received requests.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a tokio runtime");
-    let tenant = rt.block_on(async {
-        let tenant = MockServer::start().await;
-        for (verb, route, body) in [
-            (
-                "GET",
-                "/auth/cli/config",
-                json!({"port_strategy": "ephemeral"}),
-            ),
-            (
-                "POST",
-                "/auth/cli/login",
-                json!({"location": "https://idp.example.com/authorize"}),
-            ),
-            (
-                "POST",
-                "/auth/cli/token",
-                json!({"antithesis_token": FAKE_ACCESS_TOKEN_A, "refresh_token": FAKE_REFRESH_TOKEN_A}),
-            ),
-            (
-                "GET",
-                "/api/version",
-                json!({"latest_api_version": "v1", "release_version": "67.0"}),
-            ),
-            (
-                "GET",
-                "/api/v0/registry",
-                json!({"auth": "antithesis", "registry_url": "registry.oauth-tenant.antithesis.com"}),
-            ),
-        ] {
-            Mock::given(method(verb))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                .mount(&tenant)
-                .await;
-        }
-        tenant
-    });
+    let tenant = support::start_oauth_tenant(
+        &rt,
+        json!({"auth": "antithesis", "registry_url": "registry.oauth-tenant.antithesis.com"}),
+    );
 
     let home = tempfile::TempDir::new().expect("temp HOME");
     let credentials_file = home.path().join(".config/snouty/credentials.toml");
@@ -99,29 +58,7 @@ fn the_oauth_flag_signs_in_without_a_terminal() {
             "login stopped before the sign-in:\n{seen}"
         );
     }
-    let login: Value = rt
-        .block_on(tenant.received_requests())
-        .expect("wiremock records requests")
-        .into_iter()
-        .find(|request| request.url.path() == "/auth/cli/login")
-        .expect("a login request")
-        .body_json()
-        .expect("a JSON login body");
-    let port = login["port"]
-        .as_u64()
-        .and_then(|port| u16::try_from(port).ok())
-        .expect("a port number");
-
-    let mut callback = TcpStream::connect(("127.0.0.1", port)).expect("reach the callback");
-    write!(
-        callback,
-        "GET /callback?code={FAKE_OAUTH_CODE}&state={FAKE_OAUTH_FLOW_TOKEN} HTTP/1.1\r\n\
-         Host: localhost\r\nConnection: close\r\n\r\n"
-    )
-    .expect("send the callback");
-    // snouty can exit before it writes the whole result page, so the page
-    // itself is not checked.
-    let _ = callback.read_to_end(&mut Vec::new());
+    support::complete_oauth_callback(&rt, &tenant);
 
     stdout.read_to_string(&mut seen).expect("read stdout");
     let output = child.wait_with_output().expect("wait for snouty login");

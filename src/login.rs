@@ -663,6 +663,12 @@ async fn prompt_for_auth(
         return Err(unreachable);
     }
 
+    if oauth_flag {
+        return complete_oauth_login(client, url, &oauth_config?)
+            .await
+            .map(Some);
+    }
+
     let oauth_offered = oauth_config
         .as_ref()
         .is_ok_and(|config| !matches!(config, CliOAuthConfig::Disabled));
@@ -674,9 +680,7 @@ async fn prompt_for_auth(
 
     // Single sign-on leads the menu and is the default, unless an API key is
     // stored: then "log in again the same way" stays one keystroke.
-    let choice = if oauth_flag {
-        Some(AuthSetupType::OAuth)
-    } else if oauth_offered {
+    let choice = if oauth_offered {
         let options = [AuthSetupType::OAuth, AuthSetupType::ApiKey];
         let labels = options.iter().map(ToString::to_string).collect();
         prompter
@@ -710,7 +714,7 @@ async fn prompt_for_auth(
         }
         // Ask before the browser sign-in, so that a no costs the user no sign-in.
         Some(AuthSetupType::OAuth)
-            if !oauth_flag && !confirm_replacement(prompter, stored, AuthSetupType::OAuth)? =>
+            if !confirm_replacement(prompter, stored, AuthSetupType::OAuth)? =>
         {
             Ok(None)
         }

@@ -32,8 +32,8 @@ snouty pushes your images to: a host, optionally with a port and a path.
 `https_proxy` is the URL of a proxy for snouty to use. `container_engine` is
 docker or podman; when it is not set, snouty uses the engine that it finds,
 podman first. `update_channel` is stable, the default, or unstable.
-`api_cache_max_file_size` is a size such as "100 MiB", the default. snouty
-ignores a key that it does not know. For example:
+`api_cache_max_file_size` is a size such as "100 MiB", the default, and at most
+"1 GiB". snouty ignores a key that it does not know. For example:
 
   tenant = "acme"
   registry = "registry.example.com/acme/images"

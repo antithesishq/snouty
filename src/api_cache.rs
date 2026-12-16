@@ -62,7 +62,7 @@ const CACHE_DIR_NAME: &str = "api-cache-v4";
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
 /// The total size of the entries that [`trim`] keeps.
-const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
+pub const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
 
 /// A file under `<cache>/tmp` older than this is the partial write of an
 /// interrupted process. A live writer touches its file on each write, and a
@@ -240,6 +240,18 @@ fn files_older_than(dir: &Path, age: Duration) -> impl Iterator<Item = PathBuf> 
         .map(walkdir::DirEntry::into_path)
 }
 
+/// Delete the index bucket of `entry`, unless the key was written again
+/// since `entry` was listed.
+fn remove_bucket(dir: &Path, entry: &cacache::Metadata) {
+    let unchanged = cacache::metadata_sync(dir, &entry.key)
+        .ok()
+        .flatten()
+        .is_some_and(|current| current.time == entry.time && current.integrity == entry.integrity);
+    if unchanged {
+        let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+    }
+}
+
 /// A content file, and the number of live entries that refer to it.
 struct Content {
     size: u64,
@@ -256,6 +268,9 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
         let _ = std::fs::remove_file(temp);
     }
 
+    // The index can change after this point: other trims and writes run at
+    // the same time, in this process and in others.
+    let listed_at = SystemTime::now();
     // The content of the entries that this trim removes.
     let mut released = Vec::new();
     let mut live = Vec::new();
@@ -263,7 +278,7 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
         if clock.remaining(&entry).is_some() {
             live.push(entry);
         } else {
-            let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+            remove_bucket(dir, &entry);
             released.push(content_path(dir, &entry.integrity));
         }
     }
@@ -286,7 +301,7 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
             break;
         }
         debug!("API cache over its size limit, evicting the oldest entry");
-        let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+        remove_bucket(dir, &entry);
         let path = content_path(dir, &entry.integrity);
         let content = contents
             .get_mut(&path)
@@ -299,10 +314,17 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
         }
     }
 
+    // A write of the same body since the listing has rewritten the file,
+    // and an entry that was not listed can refer to it.
+    let released = released.into_iter().filter(|path| {
+        std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified < listed_at)
+    });
     // Evicted or replaced entries and killed writers also leave content
     // that no entry refers to.
     let orphans = files_older_than(&dir.join("content-v2"), ORPHAN_AGE);
-    for path in released.into_iter().chain(orphans) {
+    for path in released.chain(orphans) {
         if !contents.contains_key(&path) {
             let _ = std::fs::remove_file(path);
         }
@@ -313,8 +335,7 @@ impl ApiCache {
     pub fn new(dir: Option<PathBuf>, max_file_size: u64, base_url: String, verbose: bool) -> Self {
         Self {
             dir,
-            // An entry over the total would evict every entry, itself too.
-            max_file_size: max_file_size.min(MAX_TOTAL_SIZE),
+            max_file_size,
             base_url,
             verbose,
             clock: Arc::new(SystemClock),

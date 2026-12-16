@@ -237,7 +237,7 @@ impl SettingsSources {
                     &[API_CACHE_MAX_FILE_SIZE_VAR_NAME],
                     self,
                 )?,
-                parse_byte_size,
+                parse_cache_file_size,
             )?,
             files: self.files().map(|file| file.path.clone()).collect(),
         })
@@ -664,6 +664,20 @@ fn parse_byte_size(value: &str) -> Result<u64, String> {
         .map_err(|err| format!("expected a size such as \"10 MB\": {err}"))
 }
 
+/// A size for `api_cache_max_file_size`: at most the cache's total size,
+/// because a larger entry would evict every entry, itself too.
+fn parse_cache_file_size(value: &str) -> Result<u64, String> {
+    let size = parse_byte_size(value)?;
+    let max = crate::api_cache::MAX_TOTAL_SIZE;
+    if size > max {
+        return Err(format!(
+            "the maximum is {}",
+            bytesize::ByteSize(max).display().iec()
+        ));
+    }
+    Ok(size)
+}
+
 pub(crate) fn back_up_unparsable_file(path: &Path) -> Result<PathBuf> {
     let file_name = path
         .file_name()
@@ -943,6 +957,24 @@ mod tests {
         assert_eq!(
             settings.api_cache_max_file_size(),
             crate::api_cache::DEFAULT_MAX_FILE_SIZE
+        );
+    }
+
+    #[test]
+    fn the_cache_file_size_is_at_most_the_cache_size() {
+        let size = |value: &str| {
+            resolve_file(&format!("api_cache_max_file_size = \"{value}\"\n"))
+                .map(|settings| settings.api_cache_max_file_size())
+                .map_err(|err| err.to_string())
+        };
+        assert_eq!(size("1 GiB"), Ok(1024 * 1024 * 1024));
+        assert_eq!(
+            size("1025 MiB"),
+            Err(
+                "invalid setting `api_cache_max_file_size` in /test/settings.toml: \
+                 the maximum is 1.0 GiB"
+                    .to_owned()
+            )
         );
     }
 

@@ -150,22 +150,6 @@ impl std::fmt::Display for CacheKey {
     }
 }
 
-/// The API response cache. Cheap to clone; all state is on disk.
-#[derive(Clone, Debug)]
-pub struct ApiCache {
-    /// `None` disables the cache: every lookup misses and every store is a
-    /// no-op.
-    dir: Option<PathBuf>,
-    max_file_size: u64,
-    /// The tenant every key is bound to.
-    base_url: String,
-    /// Announce each hit on stderr (the `--verbose` request log has no
-    /// request to show for a hit, so that line takes its place).
-    verbose: bool,
-    clock: Arc<dyn Clock>,
-    max_total_size: u64,
-}
-
 /// The entry metadata field that holds the expiry (see [`Clock`]).
 const EXPIRES_AT: &str = "expires_at";
 
@@ -329,6 +313,22 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// The API response cache. Cheap to clone; all state is on disk.
+#[derive(Clone, Debug)]
+pub struct ApiCache {
+    /// `None` disables the cache: every lookup misses and every store is a
+    /// no-op.
+    dir: Option<PathBuf>,
+    max_file_size: u64,
+    /// The tenant every key is bound to.
+    base_url: String,
+    /// Announce each hit on stderr (the `--verbose` request log has no
+    /// request to show for a hit, so that line takes its place).
+    verbose: bool,
+    clock: Arc<dyn Clock>,
+    max_total_size: u64,
 }
 
 impl ApiCache {

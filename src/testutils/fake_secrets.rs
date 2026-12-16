@@ -177,8 +177,8 @@ mod tests {
     /// nor is a GitHub Actions permission such as `"id-token": "write"`, or
     /// the login kind of `GET /api/v0/registry`, such as `"auth": "docker"`.
     /// The name that gh-aw gives to the variable of an MCP script secret,
-    /// `GH_AW_MCP_SCRIPTS_ENV_<hex>_<hex>`, is also not a value. Its lowercase
-    /// hex fails the uppercase test.
+    /// such as `GH_AW_MCP_SCRIPTS_ENV_6_SNOUTY_ANTITHESIS_API_KEY`, is also
+    /// not a value. Its digit fails the uppercase test.
     fn allowed(value: &str) -> bool {
         let names_a_variable = value
             .strip_prefix('$')
@@ -207,7 +207,7 @@ mod tests {
                 .strip_prefix("GH_AW_MCP_SCRIPTS_ENV_")
                 .is_some_and(|rest| {
                     rest.chars()
-                        .all(|c| matches!(c, '0'..='9' | 'a'..='f' | '_'))
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
                 })
     }
 

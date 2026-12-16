@@ -205,6 +205,11 @@ async fn do_cmd_login(
     prompter: &impl Prompter,
 ) -> Result<()> {
     let interactive = prompter.is_interactive();
+    let method = match (oauth_flag, interactive) {
+        (true, _) => LoginMethod::OAuth,
+        (false, true) => LoginMethod::Menu,
+        (false, false) => LoginMethod::Ambient,
+    };
     // The global file alone, which login writes. A fault in it fails login
     // before any prompt or request, also when the environment or a named
     // settings file hides it from `current_settings`.
@@ -216,7 +221,11 @@ async fn do_cmd_login(
             return Err(user_error(
                 "login needs a tenant, and cannot ask for one without a terminal",
             )
-            .suggestion("run `snouty login --tenant <tenant>`"));
+            .suggestion(if oauth_flag {
+                "run `snouty login --tenant <tenant> --oauth`"
+            } else {
+                "run `snouty login --tenant <tenant>`"
+            }));
         }
         None => prompter.input(
             "What Antithesis tenant would you like to use?",
@@ -236,28 +245,34 @@ async fn do_cmd_login(
 
     let tenant_url = TenantUrl::new(current_settings, &tenant_to_use, base_url_flag);
 
-    let new_credentials = if interactive || oauth_flag {
-        let client = HttpClient::new(current_settings, verbose)?;
-        prompt_for_auth(
-            prompter,
-            &client,
-            &tenant_url,
-            stored.as_ref().map(Tagged::value),
-            oauth_flag,
-        )
-        .await?
-    } else {
-        warn!(
-            "Cannot collect credentials unless running in a TTY. Please provide credentials via environment variables or rerun `snouty login` in an interactive session"
-        );
-        None
+    let new_credentials = match method {
+        LoginMethod::Menu => {
+            let client = HttpClient::new(current_settings, verbose)?;
+            prompt_for_auth(
+                prompter,
+                &client,
+                &tenant_url,
+                stored.as_ref().map(Tagged::value),
+            )
+            .await?
+        }
+        LoginMethod::OAuth => {
+            let client = HttpClient::new(current_settings, verbose)?;
+            Some(sign_in_with_oauth(&client, &tenant_url).await?)
+        }
+        LoginMethod::Ambient => {
+            warn!(
+                "Cannot collect credentials unless running in a TTY. Please provide credentials via environment variables or rerun `snouty login` in an interactive session"
+            );
+            None
+        }
     };
 
     let reported = fetch_registry(
         current_settings,
         &tenant_url,
         new_credentials.as_ref(),
-        interactive,
+        method,
         verbose,
     )
     .await?;
@@ -465,8 +480,8 @@ impl<'a> TenantUrl<'a> {
 /// Check `new_credentials`, or else the credential that later commands use,
 /// with `GET /api/version` at `tenant_url`, then get the registry from
 /// `GET /api/v0/registry`. `None` means that the tenant does not report its
-/// registry. `interactive` picks the next step for a credential that login
-/// itself can replace.
+/// registry. `method` picks the next step for a credential that login itself
+/// can replace.
 ///
 /// The registry endpoint cannot check the credential: release 66 answers 403
 /// for it with a valid credential.
@@ -474,19 +489,23 @@ async fn fetch_registry(
     settings: &Settings,
     tenant_url: &TenantUrl<'_>,
     new_credentials: Option<&PersistableCredentials>,
-    interactive: bool,
+    method: LoginMethod,
     verbose: bool,
 ) -> Result<Option<RegistryResponse>> {
     let tenant = tenant_url.tenant;
-    // Login can replace only a credential that it stores, and only at a
-    // terminal.
-    let login_again = if interactive {
-        "run `snouty login` again, and enter an API key or sign in with single sign-on"
-    } else if in_github_actions() {
-        no_credentials_suggestion(true)
-    } else {
-        "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal"
+    // Login can replace only a credential that it stores.
+    let login_again = match method {
+        LoginMethod::Menu => {
+            "run `snouty login` again, and enter an API key or sign in with single sign-on"
+                .to_owned()
+        }
+        LoginMethod::OAuth => format!("run `snouty login --tenant {tenant} --oauth` again"),
+        LoginMethod::Ambient if in_github_actions() => no_credentials_suggestion(true).to_owned(),
+        LoginMethod::Ambient => {
+            "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal".to_owned()
+        }
     };
+
     let nothing_to_check = || {
         user_error(format!(
             "login needs an API key or a single sign-on to check with `{tenant}`"
@@ -529,7 +548,7 @@ async fn fetch_registry(
             .map_err(|err| match api_error_status(&err) {
                 Some(status) if rejects_credential(status) => {
                     user_error(format!("`{tenant}` did not accept the credential"))
-                        .suggestion(env_next_step.unwrap_or_else(|| login_again.to_owned()))
+                        .suggestion(env_next_step.unwrap_or_else(|| login_again.clone()))
                 }
                 _ => tenant_url.unreachable(&err).unwrap_or(err),
             })?;
@@ -641,32 +660,46 @@ impl std::fmt::Display for AuthSetupType {
     }
 }
 
+/// How login gets the credential that it checks.
+#[derive(Clone, Copy)]
+enum LoginMethod {
+    /// Ask at the terminal: single sign-on or an API key.
+    Menu,
+    /// Sign in with single sign-on, and ask nothing (`--oauth`).
+    OAuth,
+    /// Store nothing, and check the credential that other commands use.
+    Ambient,
+}
+
+/// Signs in with single sign-on at `tenant_url`, without a prompt.
+async fn sign_in_with_oauth(
+    client: &HttpClient,
+    tenant_url: &TenantUrl<'_>,
+) -> Result<PersistableCredentials> {
+    let config = fetch_cli_config(client, &tenant_url.url, OAUTH_HTTP_TIMEOUT)
+        .await
+        .map_err(|err| tenant_url.unreachable(&err).unwrap_or(err))?;
+    complete_oauth_login(client, &tenant_url.url, &config).await
+}
+
 /// Returns the credential to store, or `None` when the user skips, keeps
-/// `stored`, or declines to replace it. Signs in at `tenant_url`. With
-/// `oauth_flag`, signs in with single sign-on and asks nothing.
+/// `stored`, or declines to replace it. Signs in at `tenant_url`.
 async fn prompt_for_auth(
     prompter: &impl Prompter,
     client: &HttpClient,
     tenant_url: &TenantUrl<'_>,
     stored: Option<&AuthenticationInfo>,
-    oauth_flag: bool,
 ) -> Result<Option<PersistableCredentials>> {
     let url = &tenant_url.url;
     let oauth_config = fetch_cli_config(client, url, OAUTH_HTTP_TIMEOUT).await;
 
-    // Every later request uses this URL, so stop when it cannot be reached.
-    // Without `oauth_flag`, any other error, such as a slow answer, means the
-    // host exists: login continues without single sign-on.
+    // The requests after the prompt use the same URL, so stop before
+    // the prompt when it cannot be reached. Any other error, such as a slow
+    // answer, means the host exists: login continues without single sign-on.
     if let Err(err) = &oauth_config
         && let Some(unreachable) = tenant_url.unreachable(err)
     {
         return Err(unreachable);
-    }
-
-    if oauth_flag {
-        return complete_oauth_login(client, url, &oauth_config?)
-            .await
-            .map(Some);
     }
 
     let oauth_offered = oauth_config
@@ -904,7 +937,9 @@ async fn bind_callback_listener(config: &CliOAuthConfig) -> Result<CallbackListe
         CliOAuthConfig::Disabled => Err(user_error(
             "this tenant has not enabled OAuth login for the CLI",
         )
-        .suggestion("choose API key authentication instead")),
+        .suggestion(
+            "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key",
+        )),
         CliOAuthConfig::Ephemeral => {
             // Let the OS assign the port on IPv4, then mirror it onto IPv6.
             let v4 = TcpListener::bind(("127.0.0.1", 0))

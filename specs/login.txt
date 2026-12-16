@@ -28,6 +28,8 @@ stderr 'expected a URL such as'
 isolate-home no_tenant
 ! snouty login
 stderr -literal 'run `snouty login --tenant <tenant>`'
+! snouty login --oauth
+stderr -literal 'run `snouty login --tenant <tenant> --oauth`'
 ! exists no_tenant/.config/snouty/settings.toml
 
 # Without a TTY, login signs in with the credential that other commands use,
@@ -130,6 +132,7 @@ isolate-home oauth_disabled
 mock-server 403 '{"message":"Forbidden"}'
 ! snouty login --tenant spec-tenant --oauth
 stderr 'has not enabled OAuth login'
+stderr -literal 'set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key'
 ! exists oauth_disabled/.config/snouty/settings.toml
 
 # Without a TTY, login keeps a saved custom registry over the tenant's

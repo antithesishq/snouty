@@ -818,6 +818,13 @@ pub struct DebugArgs {
     )]
     pub duration: Option<HumanDuration>,
 
+    /// Compute hours that the session may use, which sizes it in place of its
+    /// duration. A session uses 48 compute hours for each hour that it runs,
+    /// so 48 compute hours is about one hour. The server raises a value below
+    /// 16 to 16. Requires tenant version 69 or newer.
+    #[arg(long, value_parser = parse_compute_hours, conflicts_with = "duration")]
+    pub max_compute_hours: Option<u32>,
+
     /// Debugging session title, shown as the test name in the run list
     #[arg(long)]
     pub title: Option<String>,

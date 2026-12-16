@@ -54,6 +54,7 @@ fn generate_api_client(out_dir: &Path) {
     drop_property_description(&mut spec_value);
     untype_prefixed_params(&mut spec_value);
     drop_launch_status_code(&mut spec_value);
+    keep_string_launch_params(&mut spec_value);
     mark_vtime_schema(&mut spec_value);
     for &(param, schema) in LAUNCH_ENUM_PARAMS {
         open_param_enum(&mut spec_value, param, schema);
@@ -389,9 +390,10 @@ fn drop_property_description(spec: &mut serde_json::Value) {
     );
 }
 
-/// Keep the `attrs.*`, `run.*` and `vcs.*` run parameters in the `extra` map
-/// of the generated `Params`. snouty reads them by key from that map, and
-/// `attrs.<NAME>` names a pattern, not a key.
+/// Keep the `attrs.*`, `run.*`, `vcs.*` and `antithesis.integrations.*` run
+/// parameters in the `extra` map of the generated `Params`. snouty reads the
+/// `attrs.*` and `vcs.*` values by key from that map, and the spec keys with
+/// `<NAME>` or `<TYPE>` name patterns, not keys.
 fn untype_prefixed_params(spec: &mut serde_json::Value) {
     let properties = spec
         .pointer_mut("/components/schemas/Params/properties")
@@ -399,18 +401,16 @@ fn untype_prefixed_params(spec: &mut serde_json::Value) {
         .expect(
             "openapi spec has no Params.properties; update `untype_prefixed_params` in build.rs",
         );
-    let before = properties.len();
-    properties.retain(|key, _| {
-        !["attrs.", "run.", "vcs."]
-            .iter()
-            .any(|p| key.starts_with(p))
-    });
-    assert_ne!(
-        properties.len(),
-        before,
-        "openapi spec types no attrs.*, run.* or vcs.* parameter; \
-         delete `untype_prefixed_params` in build.rs"
-    );
+    for prefix in ["attrs.", "run.", "vcs.", "antithesis.integrations."] {
+        let before = properties.len();
+        properties.retain(|key, _| !key.starts_with(prefix));
+        assert_ne!(
+            properties.len(),
+            before,
+            "openapi spec types no {prefix}* parameter; \
+             remove it from `untype_prefixed_params` in build.rs"
+        );
+    }
 }
 
 /// Drop `statusCode` from the launch success responses. The HTTP status is the
@@ -441,6 +441,24 @@ fn drop_launch_status_code(spec: &mut serde_json::Value) {
             .and_then(serde_json::Value::as_object_mut)
             .and_then(|properties| properties.remove("statusCode"));
     }
+}
+
+/// Type the launch request's params as `Params`, which sends every value as
+/// a string. `Launch_Params` sends a number for `antithesis.duration` and a
+/// boolean for `antithesis.is_ephemeral`, and no released tenant is known to
+/// accept them.
+fn keep_string_launch_params(spec: &mut serde_json::Value) {
+    let target = spec
+        .pointer_mut("/components/schemas/Launch_Request/properties/params/allOf/0/$ref")
+        .expect(
+            "openapi spec has no Launch_Request params ref; update `keep_string_launch_params`",
+        );
+    assert_eq!(
+        target, "#/components/schemas/Launch_Params",
+        "Launch_Request no longer refers to Launch_Params; update or delete \
+         `keep_string_launch_params` in build.rs"
+    );
+    *target = serde_json::json!("#/components/schemas/Params");
 }
 
 /// The spec omits `antithesis.test_name` from `MVD_Params`, but

@@ -142,6 +142,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: mise run lint:nixfmt
 
+      - name: OpenAPI format
+        if: ${{ !cancelled() }}
+        run: mise run lint:openapi
+
       - name: cargo-shear
         if: ${{ !cancelled() }}
         run: mise run lint:shear

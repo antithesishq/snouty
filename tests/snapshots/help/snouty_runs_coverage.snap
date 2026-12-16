@@ -29,8 +29,9 @@ the share reached and the run's status.
 With --json, each module prints as one JSON object on its own line, nested like
 the text down to --rollup: the module's `module_id`, `module_name`, `language`,
 `reached` and `total`, then `files`, each with its `classes`, each with its
-`functions`. A class is its full name, or null for free functions. A function
-has the `first_reached` moment of its earliest location, and with `none` its
+`functions`. A class is its full name, or null for free functions. A function is
+its name, or null for the locations of a module that has no catalog, and has the
+`first_reached` moment of its earliest location, and with `none` its
 `locations`, each with its `address`, its position and its `first_reached`, with
 the vtime as a JSON number. The counts are exact.
 

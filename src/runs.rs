@@ -2401,12 +2401,12 @@ fn normalize_vtime_field(entry: &mut Value, key: &str) -> Option<VTime> {
 /// own (an event's payload is arbitrary workload JSON), but data records
 /// always carry their schema's required envelope — `moment` for log/event
 /// records, `timestamp` for build log lines, `type` for run status
-/// notifications, and `module_id`, `address` and `function` together for
-/// coverage locations — which `Stream_Error` never has, so the envelope's
+/// notifications, and `module_id` and `address` together for coverage
+/// locations — which `Stream_Error` never has, so the envelope's
 /// absence disambiguates.
 fn stream_error_message(entry: &Value) -> Option<&str> {
     let obj = entry.as_object()?;
-    let location = ["module_id", "address", "function"]
+    let location = ["module_id", "address"]
         .iter()
         .all(|key| obj.contains_key(*key));
     if location
@@ -3643,11 +3643,9 @@ mod tests {
             msg(r#"{"error":"x","timestamp":"2025-03-20T02:01:12Z"}"#),
             None
         );
-        // A coverage location is identified by its `module_id`.
-        assert_eq!(
-            msg(r#"{"error":"x","module_id":"m","address":"1","function":"f"}"#),
-            None
-        );
+        // A coverage location is identified by its `module_id` and
+        // `address`, with or without a `function`.
+        assert_eq!(msg(r#"{"error":"x","module_id":"m","address":"1"}"#), None);
         // `error` under output_text (or any nested position) is not the signal.
         assert_eq!(
             msg(r#"{"output_text":"an \"error\" happened","moment":{}}"#),
@@ -4902,25 +4900,14 @@ mod tests {
         description: Option<&str>,
     ) -> RunSummary {
         let parameters = if test_name.is_some() || description.is_some() {
-            let mut extra = std::collections::HashMap::new();
+            let mut params = serde_json::Map::new();
             if let Some(name) = test_name {
-                extra.insert("antithesis.test_name".to_string(), name.to_string());
+                params.insert("antithesis.test_name".into(), name.into());
             }
-            Some(crate::api::RunParams {
-                antithesis_config_image: None,
-                antithesis_description: description.map(str::to_string),
-                antithesis_duration: None,
-                antithesis_fault_exclusions: None,
-                antithesis_fault_tolerance: None,
-                antithesis_filter_logs_matching: None,
-                antithesis_filter_source_matching: None,
-                antithesis_images: None,
-                antithesis_is_ephemeral: None,
-                antithesis_performance_tier: None,
-                antithesis_report_recipients: None,
-                antithesis_source: None,
-                extra,
-            })
+            if let Some(description) = description {
+                params.insert("antithesis.description".into(), description.into());
+            }
+            Some(serde_json::from_value(params.into()).unwrap())
         } else {
             None
         };

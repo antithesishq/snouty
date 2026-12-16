@@ -37,12 +37,16 @@
       "description": "Launch a test run or debugging session.\n\nAuthenticate with an API key in the `Authorization` header (see **Authentication** above). Basic auth (previously used by [webhooks](/docs/reference/webhook/overview/)) is also accepted for backwards compatibility but is now deprecated. Use API keys for all new integrations.\n\nTo use basic auth, pass your tenant's machine credentials (user and password):\n\n```bash\ncurl --fail -u 'USER:PASSWORD' -X POST https://<TENANT>.antithesis.com/api/v1/launch/{launcher_name}\n```"
     },
     {
+      "name": "Launchers",
+      "description": "The test launchers in the tenant's current deployment, and the parameters they take. Use them to build [launch requests](#op-launchTest)."
+    },
+    {
       "name": "Registry",
       "description": "Where to push container images."
     },
     {
       "name": "Coverage",
-      "description": "Information about test coverage in the run."
+      "description": "Coverage information about the parts of your code that ran during a test run. These endpoints require Antithesis v67+ and use the following terminology to describe the coverage information.\n\n- Instrumentor: a tool that adds callbacks to your code when you build it. This callback tells Antithesis about the lines of code it hit during the test run. Each language has its own instrumentor, such as `antithesis-go-instrumentor` for Go or `llvm-sancov` for C, C++ and Rust.\n- Location: the unit at which the instrumentor adds callbacks. A callback groups one or more lines of code into a unit. This unit differs per language:\n  - For Go, Java, JavaScript, C, C++ and Rust, it's the start of one block of code, e.g., a function body, the body of an `if` or `else`, or the body of a loop.\n  - For Python and C#, it's one side of a branch (the condition was true, or it was false), or the start of a function.\n\n  Several locations can share the same source lines, so a location count is not a line count.\n- Module: code that was instrumented as a unit and has its own set of locations. Depending on the language, this is a native binary or shared library, a Go module or package, a jar or war file, a .NET assembly, a Python project, or an npm package.\n- Symbol catalog: a file made at build time that lists every location in a module, with its source file, function and lines. For a module that ran without a symbol catalog, you only know how many locations it has, but not where they are.\n- Instance: An instantiated module identified by its module ID, the container name and the program path that loaded it during the test run."
     },
     {
       "name": "Usage",
@@ -60,7 +64,9 @@
         "operationId": "listRuns",
         "summary": "List runs",
         "description": "Returns a paginated list of runs of all types. Results are ordered by creation time, newest first.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "limit",
@@ -212,7 +218,9 @@
         "operationId": "getRun",
         "summary": "Get test run details",
         "description": "Returns the full details of a single test run, including results.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -340,7 +348,7 @@
         "tags": [
           "Test runs"
         ],
-        "summary": "Stream updates for a run",
+        "summary": "Stream property updates for a run",
         "description": "Streams updates about a test run's properties while the run is in progress. By default, you get a notification when Antithesis first encounters a property, and when properties pass or fail. You can also opt in to notifications when Antithesis finds new examples for a property. When the run finishes, the stream sends `RUN_FINALIZED` and closes.\n\nThe stream only sends changes that happen after you connect. To get a complete, up-to-date view of a run's properties, open the stream first, then fetch the current properties from the [List test run properties](/docs/reference/rest_api/#op-listRunProperties) endpoint.\n\nRuns created before Antithesis 66 do not support streaming and return 409. Instead, call the [List test run properties](/docs/reference/rest_api/#op-listRunProperties) endpoint on completed runs.\n\nOutput is streamed as newline-delimited JSON (NDJSON), with one notification per line. Each notification has a `type`, and a `data` list of the properties associated with it.\n\nWhen Antithesis finds a property's first example or counterexample, it sends a `NEW_EXAMPLES_FOUND` notification. The property's `examples` or `counterexamples` list contains the new example. Later examples only increase `example_count` and `counterexample_count`.\n\nIf the stream closes without sending `RUN_FINALIZED`, or ends with an error, the run may still be in progress. Reconnecting doesn't resend notifications you missed, so reconnect and then reload the current properties.",
         "parameters": [
           {
@@ -712,7 +720,9 @@
         "operationId": "getRunLogs",
         "summary": "Get logs for a specific moment",
         "description": "Streams the logs for a moment in the test run as newline-delimited JSON (NDJSON) in chronological order. Each line is a self-contained JSON object. The response is streamed and the connection remains open until all matching log lines have been sent.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -770,8 +780,12 @@
               "application/x-ndjson": {
                 "schema": {
                   "oneOf": [
-                    { "$ref": "#/components/schemas/Event" },
-                    { "$ref": "#/components/schemas/Stream_Error" }
+                    {
+                      "$ref": "#/components/schemas/Event"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
                   ]
                 },
                 "examples": {
@@ -857,7 +871,9 @@
         "operationId": "getRunBuildLogs",
         "summary": "Stream build logs",
         "description": "Streams the build logs for a test run as newline-delimited JSON (NDJSON). Each line contains a timestamp, a stream indicator, and the log text. The response is streamed and the connection remains open until all matching log lines have been sent.\n\n**Known limitation:** Build logs are not available for test runs created before Antithesis version 54.5. Requests for such runs return `404 Not Found`.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -876,8 +892,12 @@
               "application/x-ndjson": {
                 "schema": {
                   "oneOf": [
-                    { "$ref": "#/components/schemas/Build_Log_Line" },
-                    { "$ref": "#/components/schemas/Stream_Error" }
+                    {
+                      "$ref": "#/components/schemas/Build_Log_Line"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
                   ]
                 },
                 "example": {
@@ -1115,7 +1135,9 @@
         "operationId": "searchRunEvents",
         "summary": "Search test run events",
         "description": "Searches events in a test run for the given query string. The search matches against output text, assertion messages, function names, and test composer commands. Results are streamed as newline-delimited JSON (NDJSON). Each line is a self-contained JSON object representing an event.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -1156,8 +1178,12 @@
               "application/x-ndjson": {
                 "schema": {
                   "oneOf": [
-                    { "$ref": "#/components/schemas/Event" },
-                    { "$ref": "#/components/schemas/Stream_Error" }
+                    {
+                      "$ref": "#/components/schemas/Event"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
                   ]
                 },
                 "example": {
@@ -1208,7 +1234,9 @@
         "operationId": "search",
         "summary": "Search events with event sets",
         "description": "Runs a search query across a single test run's events and returns the matching events. The test run to search is identified by the `run_id` path parameter. To count matching events instead, use `/api/v0/runs/{run_id}/events/search/count`.\n\n### Search query\n\nThe `query` field is an event set. An event set is a pipeline of verbs separated by `.`, applied left to right to the underlying event stream. The [event set reference](/docs/reference/event-set-reference/) has the full grammar.\n\n### Property-shaped searches\n\nTo make the search-property shaped, you can use the property event_set as `query`, and send the predicate as `is_passing_predicate` (a JavaScript function on example to a boolean to indicate passing/failing) and `passing` (default `false`, the failing events).\n\n### Validating a query\n\nWhen `validate_only` is `true` the server checks only that `query` is syntactically valid and does not execute it; no events are returned. The server responds with `200 OK` and an empty body for a syntactically valid query, and for an invalid query, the server responds with `400 Bad Request`. `validate_only` takes precedence over `is_streaming`.\n\n### Streaming\n\nWhen `is_streaming` is `true` the connection remains open and the server continues to emit events as they are observed in live test runs. When `false` the server closes the connection once it has returned the current matching set.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -1319,7 +1347,9 @@
         "operationId": "searchCount",
         "summary": "Count events with event sets",
         "description": "Runs a search query across a single test run's events and returns the number of matching events. The test run to search is identified by the `run_id` path parameter.\n\n### Search query\n\nThe `query` field is an event set. An event set is a pipeline of verbs separated by `.`, applied left to right to the underlying event stream. The [event set reference](/docs/reference/event-set-reference/) has the full grammar.\n\n### Property-shaped searches\n\nTo make the search-property shaped, you can use the property event_set as `query`, and send the predicate as `is_passing_predicate` (a JavaScript function on example to a boolean to indicate passing/failing) and `passing` (default `false`, the failing events).\n\n### Validating a query\n\nWhen `validate_only` is `true` the server checks only that `query` is syntactically valid and does not execute it; no count is computed. The server responds with `200 OK` and an empty body for a syntactically valid query, and for an invalid query, the server responds with `400 Bad Request`.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -1412,8 +1442,10 @@
       "post": {
         "operationId": "executeCommand",
         "summary": "Execute a command in a test run",
-        "description": "Executes a bash command in a test run, starting at a given moment.\n\nThe moment can come from any test run, including one that has already completed. The command executes in the in-progress run given by `run_id`:\n\n- If the moment is from that run, the command runs on it directly.\n- If the moment is from a different run, pass that run's ID as `source_run_id` (or its debugging session ID as `source_session_id`). If you launched the in-progress run with [Launch a debugging session](/docs/reference/rest_api/#op-launchMvd), you can leave both out, and the server uses the run you launched it from. The server \"rewarms\" the moment from the source run, emitting `Rewarm_Progress` records ahead of the command output. The source run must be on the same [performance tier](/docs/product/launching_tests/#choose-a-performance-tier) as `run_id`.\n\nIf you don't have an in-progress run, start one with [Launch a debugging session](/docs/reference/rest_api/#op-launchMvd).\n\nSet `container` to the container you want the script to run in. To run it on the host machine instead, set `container` to `_ANTITHESIS_HOST`.\n\nIf you're using Kubernetes, set `container` to `_ANTITHESIS_HOST`, and manage the cluster with `kubectl` commands. For example, use `kubectl get pods -A` to list the pods, and `kubectl exec <pod> -n <namespace> -c <container> -- <command>` to run a command inside a pod.\n\nReturns the command's stdout and stderr. Set `include_system_logs` to `true` to also include every event observed during the command's execution. Set `include_filtered_logs` to `true` to also include logs that are filtered out of the run's logs by the Retroactive Logging feature.\n\nOutput is streamed as newline-delimited JSON (NDJSON). Command output uses the same `Event` shape returned by the [Get logs for a specific moment](/docs/reference/rest_api/#op-getRunLogs) endpoint.\n\nA successful stream ends with exactly one command result with a status of `exited` or `timed_out`. A stream that fails after the response begins ends with a `Stream_Error`.\n\nThe command times out after 600 seconds by default; set `timeout_seconds` to change this. Rewarming time doesn't count toward the timeout.",
-        "tags": ["Test runs"],
+        "description": "Executes a bash command in a test run, starting at a given moment.\n\nThe moment can come from any test run, including one that has already completed. The command executes in the in-progress run given by `run_id`:\n\n- If the moment is from that run, the command runs on it directly.\n- If the moment is from a different run, pass that run's ID as `source_run_id` (or its debugging session ID as `source_session_id`). If you launched the in-progress run with [Launch a debugging session](/docs/reference/rest_api/#op-launchMvd), you can leave both out, and the server uses the run you launched it from. The server \"rewarms\" the moment from the source run, emitting `Rewarm_Progress` records ahead of the command output. The source run must be on the same [performance tier](/docs/product/launching_tests/#choose-a-performance-tier) as `run_id`.\n\nIf you don't have an in-progress run, start one with [Launch a debugging session](/docs/reference/rest_api/#op-launchMvd).\n\nSet `container` to the container you want the script to run in, named as its events name it in `source.container`. To run it on the host machine instead, set `container` to `_ANTITHESIS_HOST`.\n\nIf you're using Kubernetes, set `container` to `<pod>/<container>`. Put its namespace in front (`<namespace>/<pod>/<container>`) when the same pod name is used in more than one namespace.\n\nReturns the command's stdout and stderr. Set `include_system_logs` to `true` to also include every event observed during the command's execution. Set `include_filtered_logs` to `true` to also include logs that are filtered out of the run's logs by the [Retroactive Logging](/docs/product/launching_tests/filtering_and_retrieving_logs/) feature.\n\nOutput is streamed as newline-delimited JSON (NDJSON). Command output uses the same `Event` shape returned by the [Get logs for a specific moment](/docs/reference/rest_api/#op-getRunLogs) endpoint.\n\nA successful stream ends with exactly one command result with a status of `exited` or `timed_out`. A stream that fails after the response begins ends with a `Stream_Error`.\n\nThe command times out after 600 seconds by default; set `timeout_seconds` to change this. Rewarming time doesn't count toward the timeout.",
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -1459,15 +1491,15 @@
                   }
                 },
                 "kubernetes": {
-                  "summary": "Inspect pods in a Kubernetes run",
+                  "summary": "Run a command in a Kubernetes container",
                   "value": {
                     "moment": {
                       "input_hash": "-3625518438076122494",
                       "vtime": "398.4898056755774"
                     },
-                    "script": "kubectl get pods -A && kubectl exec deploy/my-service -- cat /etc/hostname",
+                    "script": "cat /etc/hostname",
                     "timeout_seconds": 30,
-                    "container": "_ANTITHESIS_HOST"
+                    "container": "default/my-service-7d9f6c5b4-x2x8q/my-service"
                   }
                 }
               }
@@ -1481,10 +1513,18 @@
               "application/x-ndjson": {
                 "schema": {
                   "oneOf": [
-                    { "$ref": "#/components/schemas/Event" },
-                    { "$ref": "#/components/schemas/Command_Termination_Result" },
-                    { "$ref": "#/components/schemas/Rewarm_Progress" },
-                    { "$ref": "#/components/schemas/Stream_Error" }
+                    {
+                      "$ref": "#/components/schemas/Event"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Command_Termination_Result"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rewarm_Progress"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
                   ]
                 },
                 "examples": {
@@ -1579,7 +1619,9 @@
         "operationId": "cancelRun",
         "summary": "Cancel a test run",
         "description": "Requests cancellation of the test run identified by `run_id`, including its descendant jobs. Cancellation is asynchronous, so a successful response confirms that cancellation was requested, but jobs may still be stopping. Once the jobs stop, the run is marked as cancelled and its finish timestamps are set. Runs that are already completed, cancelled, or incomplete return `409 Conflict` without changing their status or finish timestamps. No request body is required.",
-        "tags": ["Test runs"],
+        "tags": [
+          "Test runs"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -1646,12 +1688,261 @@
         }
       }
     },
+    "/api/v0/launchers": {
+      "get": {
+        "operationId": "listLaunchers",
+        "summary": "List test launchers",
+        "description": "Returns a paginated list of the tenant's test launchers in its current version, each in the same form as [Get a test launcher](#op-getLauncher). Each page returns at most `limit` launchers. When more launchers remain, the response's `next_cursor` is set; pass it unchanged as `after` in the next request to fetch the following page. `next_cursor` is `null` on the last page. Advanced parameters are returned only when `include_advanced` is `true`. When the current version does not publish its launchers, the list is empty.",
+        "tags": [
+          "Launchers"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of results to return. Must be between 1 and 50; other values return 400.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Cursor for pagination. Pass the `next_cursor` value from a previous response to fetch the next page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_advanced",
+            "in": "query",
+            "description": "Whether to include the parameters that the test launcher shows in its advanced section. Defaults to `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of test launchers. Each launcher's `param_schema` is an OpenAPI 3.0 Schema Object for the body of a [launch request](#op-launchTest) to it, describing its launch parameters under `params`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Launchers_List_Response"
+                },
+                "example": {
+                  "data": [
+                    {
+                      "name": "webapp_sim",
+                      "display_name": "Webapp Sim",
+                      "description": "Run bombadil against the webapp",
+                      "param_schema": {
+                        "type": "object",
+                        "properties": {
+                          "params": {
+                            "type": "object",
+                            "additionalProperties": {},
+                            "properties": {
+                              "antithesis.duration": {
+                                "type": "number",
+                                "description": "Maximum duration of exploration in the test run (in minutes).",
+                                "default": 60
+                              },
+                              "antithesis.performance_tier": {
+                                "type": "string",
+                                "enum": [
+                                  "standard",
+                                  "fast",
+                                  "turbo"
+                                ],
+                                "description": "Higher performance tiers explore state space faster and use more compute.",
+                                "default": "turbo"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request, such as a `limit` outside 1 to 50 or an `after` that is not a valid cursor. The `message` describes the problem.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error_Response"
+                },
+                "example": {
+                  "message": "Bad request: after is not a valid pagination cursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v0/launchers/{launcher_name}": {
+      "get": {
+        "operationId": "getLauncher",
+        "summary": "Get a test launcher",
+        "description": "Returns the launch details of a test launcher in the tenant's current version, with an OpenAPI Schema Object describing its launch parameters, as passed to the [launch endpoint](#op-launchTest). Advanced parameters are returned only when `include_advanced` is `true`.",
+        "tags": [
+          "Launchers"
+        ],
+        "parameters": [
+          {
+            "name": "launcher_name",
+            "in": "path",
+            "description": "The webhook's nb2 file stem; the same value as a run's `launcher` and the `{launcher_name}` accepted by `POST /api/v1/launch/{launcher_name}`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "webapp_sim"
+            }
+          },
+          {
+            "name": "include_advanced",
+            "in": "query",
+            "description": "Whether to describe the parameters that the test launcher shows in its advanced section. Defaults to `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test launcher. Its `param_schema` is an OpenAPI 3.0 Schema Object for the body of a [launch request](#op-launchTest) to it, describing its launch parameters under `params`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Launcher_Detail"
+                },
+                "example": {
+                  "name": "webapp_sim",
+                  "display_name": "Webapp Sim",
+                  "description": "Run bombadil against the webapp",
+                  "param_schema": {
+                    "type": "object",
+                    "properties": {
+                      "params": {
+                        "type": "object",
+                        "additionalProperties": {},
+                        "properties": {
+                          "antithesis.duration": {
+                            "type": "number",
+                            "description": "Maximum duration of exploration in the test run (in minutes).",
+                            "default": 60
+                          },
+                          "antithesis.performance_tier": {
+                            "type": "string",
+                            "enum": [
+                              "standard",
+                              "fast",
+                              "turbo"
+                            ],
+                            "description": "Higher performance tiers explore state space faster and use more compute.",
+                            "default": "turbo"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request — likely missing or invalid parameters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error_Response"
+                },
+                "example": {
+                  "message": "Bad request: Invalid query parameters"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "The launcher does not exist, is not a test launcher, or the current version does not publish its launchers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error_Response"
+                },
+                "example": {
+                  "message": "Resource not found"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/launch/{launcher_name}": {
       "post": {
         "operationId": "launchTest",
         "summary": "Launch a test",
-        "description": "Kicks off a test using the specified launcher (e.g. `basic_test` or `basic_k8s_test`). Fetches the relevant container images specified in configuration files and in `antithesis.images`, builds the test environment, and runs the test for the duration set in `antithesis.duration`. Returns an HTTP status code indicating whether the test was successfully started (not the test result itself). New tests are rejected with a `402` while the tenant's usage for the current entitlement period, as reported by `/api/v0/usage/summary` over that period, is at or above the usage cap (see `/api/v0/usage/cap`). While no entitlement period is in force, the most recent period is treated as continuing. Tenants with no cap are not limited. Tests that are already running are not affected.",
-        "tags": ["Launch"],
+        "description": "Kicks off a test using the specified launcher (e.g. `basic_test` or `basic_k8s_test`). Fetches the relevant container images specified in configuration files and in `antithesis.images`, builds the test environment, and runs the test for the duration set in `antithesis.duration`. Returns an HTTP status code indicating whether the test was successfully started (not the test result itself). New tests are rejected with a `402` while the tenant's usage for the current entitlement period, as reported by `/api/v0/usage/summary` over that period, is at or above the usage cap (see `/api/v0/usage/cap`). While no entitlement period is in force, the most recent period is treated as continuing. Tenants with no cap are not limited. Tests that are already running are not affected. Launch parameters are validated against the launcher's parameters, which [Get a test launcher](#op-getLauncher) (`GET /api/v0/launchers/{launcher_name}`) describes.",
+        "tags": [
+          "Launch"
+        ],
         "parameters": [
           {
             "name": "launcher_name",
@@ -1704,7 +1995,41 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/Legacy_BadRequest"
+            "description": "Bad request. The body always carries `statusCode`. Invalid launch parameters also return `message: \"Request validation failed.\"` and an `errors` list with an entry for each problem: a parameter name that is reserved (`debug`, `auth`), empty, begins with `_`, or contains a character other than an ASCII letter, digit, `_`, `-` or `.`; or a value that doesn't fit its parameter. Other bad requests, such as a body that isn't valid JSON, return a `message` describing the problem.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Launch_Error_Response"
+                },
+                "examples": {
+                  "invalid_input_shape": {
+                    "summary": "Invalid input shape",
+                    "value": {
+                      "statusCode": 400,
+                      "message": "Bad request: Invalid request body"
+                    }
+                  },
+                  "incorrect_launch_params": {
+                    "summary": "Incorrect launch params",
+                    "value": {
+                      "statusCode": 400,
+                      "message": "Request validation failed.",
+                      "errors": [
+                        {
+                          "message": "invalid parameter name '_internal': must not begin with an underscore"
+                        },
+                        {
+                          "message": "invalid value for parameter 'antithesis.duration': must be a number"
+                        },
+                        {
+                          "message": "invalid value for parameter 'antithesis.performance_tier': must be one of standard, fast, turbo"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Legacy_Unauthorized"
@@ -1732,7 +2057,9 @@
     },
     "/api/version": {
       "get": {
-        "tags": ["Version"],
+        "tags": [
+          "Version"
+        ],
         "operationId": "getVersion",
         "summary": "Get API and release version",
         "description": "Returns the latest supported API version and the current Antithesis release version for the tenant.",
@@ -1771,10 +2098,11 @@
       "post": {
         "operationId": "launchMvd",
         "summary": "Launch a debugging session",
-        "description": "Kicks off a multiverse debugging session that'll be available for six hours. Returns an HTTP status code indicating whether the debugging session request was successfully accepted and the session is getting ready.\n\nThe target test run is identified by `antithesis.debugging.run_id`. For backwards compatibility, `antithesis.debugging.session_id` is also accepted — prefer `run_id` for new integrations.",
-        "tags": ["Launch"],
-        "parameters": [
+        "description": "Kicks off a multiverse debugging session that'll be available for an hour by default; set `antithesis.max_compute_hours` or `antithesis.debugging.duration` to change that. Returns an HTTP status code indicating whether the debugging session request was successfully accepted and the session is getting ready.\n\nThe target test run is identified by `antithesis.debugging.run_id`. For backwards compatibility, `antithesis.debugging.session_id` is also accepted — prefer `run_id` for new integrations.",
+        "tags": [
+          "Launch"
         ],
+        "parameters": [],
         "requestBody": {
           "required": true,
           "content": {
@@ -1853,10 +2181,12 @@
     },
     "/api/v0/registry": {
       "get": {
-        "tags": ["Registry"],
+        "tags": [
+          "Registry"
+        ],
         "operationId": "getRegistry",
-        "summary": "Get where to push container images",
-        "description": "Returns the registry this tenant's container images are pushed to, and whose login to push with. `antithesis`: authenticate to `registry_url` with the same credential as this API. `docker`: use the login already configured in Docker for `registry_url`.",
+        "summary": "Get the registry to push images to, and how to log in",
+        "description": "Returns the registry this tenant's container images are pushed to, and how to log in to it. The `auth` field says which login to use:\n\n- `antithesis`: use the same credential as this API.\n- `docker`: use the Docker login you already have for `registry_url`. If you host your own registry, that's the login you set up. If you push to the Antithesis registry with legacy auth, it's the login we sent you when we set up your tenant.",
         "responses": {
           "200": {
             "description": "Registry information.",
@@ -1894,7 +2224,7 @@
       "get": {
         "operationId": "listRunModules",
         "summary": "List modules loaded in a test run",
-        "description": "Lists instrumented modules loaded during a test run and the programs that\nloaded them. Every module that loaded with coverage instrumentation is\nincluded, whether or not the build published a symbol catalog for it;\nhas_catalog tells them apart. A symbol catalog describes the files,\nfunctions, and instrumented code locations in a module's build.\n\nEach module appears once per run, identified by module_id. Treat this\nidentifier as an opaque string; name is a display label and need\nnot be unique. File, function, and location counts describe the catalog,\nregardless of which code has executed. A module without a catalog reports\na location count; but its file and function counts are\nnull. These endpoints do not report\ncoverage results.\n\nAn instance identifies a program that loaded a module in a named container.\nThe same (module_id, container_name, program_path) combination appears only\nonce per run, even across multiple processes, container restarts, or repeated\nloads. Instances group processes by program path; they do not enumerate\nindividual process lifetimes.\n\nprogram_path is the path to the process's executable. For interpreted\nprograms, this is the interpreter binary. Different scripts using the\nsame interpreter path in the same named container share an instance for\neach module they load in common.\nContainer names and program paths are served as recorded, without rewriting\nthem.\n\nModules and instances may take time to appear after loading. A module appears before\nany of its instances.\n\nEach list is ordered by when entries first become available through this\nAPI, which may differ from the order in which modules were loaded. Entries\nkeep their positions, and new entries are always added after existing\nones. Repeated loads do not move or duplicate entries.\n\nUse each list's cursor to fetch subsequent pages or poll for new entries.\nAn empty page does not mean the list is final. The module list and each module's\ninstance list have separate cursors; neither reports updates to entries\nalready listed.\n\nReturns one entry per module_id, ordered by first publication.\n\nOmit after to begin at the start of the collection. The returned cursor marks the position immediately after the last module in this page. Pass it unchanged as after to fetch modules from that position onward. An empty page still returns a cursor for polling. When has_more is false, clients may poll using that cursor to discover modules published later.\n\nLoading an existing module again does not create another module entry. New container/program combinations appear in that module's instances collection.\n\nA known run with no published modules returns an empty page.",
+        "description": "Lists the instrumented modules loaded during a test run and the programs that loaded them. Every instrumented module is included in this list, whether or not the build produced a symbol catalog for it. The property `has_catalog` in the response tells them apart.\n\nEach module is listed once per run, identified by `module_id`. The counts on each module (`num_files`, `num_functions`, `num_locations`) describe the whole module, not only the code that ran.\n\nA module shows up in this list a little while after a program first loads it. Each module keeps its place in the list, and new modules are added at the end. The order does not show which module loaded first. Loading a module again does not add another entry. A new program or container that loads it adds an instance instead; see `/api/v0/runs/{run_id}/modules/{module_id}/instances`.\n\nTo page through the list, omit `after` on your first request. Then pass each response's `cursor` as `after` to get the next page. When you reach the end, keep the last cursor and call again later to get modules added since then. An empty page or `has_more: false` does not mean the list is final. Modules already listed are not sent again.\n\nA run that exists but has no modules yet returns an empty page.",
         "tags": [
           "Coverage"
         ],
@@ -1976,7 +2306,7 @@
       "get": {
         "operationId": "getRunModule",
         "summary": "Get one loaded module",
-        "description": "Returns the same module representation used by the modules listing.\n\nUse /api/v0/runs/{run_id}/modules/{module_id}/instances to list the programs that loaded this module.\n\nReturns 404 if the run does not exist or the module has not been announced in this run.",
+        "description": "Returns the requested module, in the same form as an entry in the module list. To see which programs loaded it, use `/api/v0/runs/{run_id}/modules/{module_id}/instances`.\n\nReturns 404 if:\n- the run does not exist;\n- the run has no coverage data, for example because it never started;\n- the module is not in the run's module list. While the run is live, a module that just loaded may not be listed yet, so this 404 can be temporary.\n\nReturns 503 if the run is live but its coverage data is not ready yet. Try again later.",
         "tags": [
           "Coverage"
         ],
@@ -2039,7 +2369,7 @@
       "get": {
         "operationId": "listRunModuleInstances",
         "summary": "List programs that loaded a module in a test run",
-        "description": "Returns instances of the specified module, ordered by first publication.\n\nWithin this module's instances, each (container_name, program_path) combination appears once. Multiple processes and container restarts with the same container name and program path do not create additional instances. Individual process lifetimes are not enumerated.\n\nOmit after to begin at the start of the collection. The returned cursor marks the next position to examine, not an instance ID. It can advance past instances of other modules, even when this page is empty. Pass it unchanged as after to resume without repeating instances from this page. When has_more is false, clients may poll using that cursor to discover instances announced later. Each module's instances have a separate cursor.\n\nA announced module with no associated instances returns an empty page. Returns 404 if the run does not exist or the module has not been announced in this run.",
+        "description": "Lists the instances of the specified module. An instance shows up a little while after a program loads the module, and never before the module is in the module list. Each instance keeps its place in the list, and new ones are added at the end. The order does not show which program loaded the module first.\n\nAn instance is identified by its `module_id`, `container_name`, and `program_path`. Multiple processes, container restarts, or repeated loads of the same program in the same container do not add new instances, so this list does not show each process.\n\nPaging works the same way as for the module list, with one difference: this cursor can move forward even when a page is empty. Each module has its own cursor, so do not reuse one module's cursor for another.\n\nA module with no instances returns an empty page. This can happen if Antithesis could not tell which program loaded the module.\n\nReturns 404 if:\n- the run does not exist;\n- the run has no coverage data, for example because it never started;\n- the module is not in the run's module list. While the run is live, a module that just loaded may not be listed yet, so this 404 can be temporary.\n\nReturns 503 if the run is live but its coverage data is not ready yet. Try again later.",
         "tags": [
           "Coverage"
         ],
@@ -2086,6 +2416,242 @@
                   ],
                   "cursor": "opaque-instance-cursor",
                   "has_more": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v0/runs/{run_id}/coverage": {
+      "get": {
+        "operationId": "getRunCoverage",
+        "summary": "Get aggregate coverage data for a run",
+        "description": "Returns coverage totals for each function, each source file, each directory, each module, and the run as a whole, as newline-delimited JSON (NDJSON). Instrumented code in top-level statements or static initializers will use a synthetic function name that varies by language.",
+        "tags": [
+          "Coverage"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Coverage_Run_Id"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only return rows of these kinds. This parameter is repeatable, for example kind=run_summary&kind=module will return totals for each module and the run as a whole. By default, all rows will be returned.",
+            "required": false,
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "run_summary",
+                  "module",
+                  "directory",
+                  "file",
+                  "function"
+                ]
+              }
+            }
+          },
+          {
+            "name": "module_id",
+            "in": "query",
+            "description": "Only summarize the specified module. The run's row is omitted, since it would describe only this module.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "covered",
+            "in": "query",
+            "description": "Only return rows for elements that were reached (`true`) or never reached (`false`) during the run. When omitted, every row is returned.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A stream of coverage summaries in NDJSON format. Each line is a JSON object whose `kind` property identifies whether it describes a function (`function`), a file (`file`), a directory (`directory`), a module (`module`), or the full run (`run_summary`).",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Coverage_Summary_Function"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Coverage_Summary_File"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Coverage_Summary_Directory"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Coverage_Summary_Module"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Coverage_Summary_Root"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
+                  ]
+                },
+                "examples": {
+                  "function": {
+                    "summary": "A function",
+                    "value": {
+                      "kind": "function",
+                      "module_id": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678",
+                      "path": "src/raft/append.cc",
+                      "name": "raft::Log::append",
+                      "locations": {
+                        "total": 23,
+                        "covered": 21
+                      },
+                      "first_reached": {
+                        "run_seconds": 512.3,
+                        "moment": {
+                          "input_hash": "-3625518438076122494",
+                          "vtime": "398.4898056755774"
+                        }
+                      }
+                    }
+                  },
+                  "file": {
+                    "summary": "A source file",
+                    "value": {
+                      "kind": "file",
+                      "module_id": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678",
+                      "path": "src/raft/append.cc",
+                      "locations": {
+                        "total": 401,
+                        "covered": 312
+                      },
+                      "functions": {
+                        "total": 19,
+                        "covered": 14
+                      },
+                      "first_reached": {
+                        "run_seconds": 512.3,
+                        "moment": {
+                          "input_hash": "-3625518438076122494",
+                          "vtime": "398.4898056755774"
+                        }
+                      }
+                    }
+                  },
+                  "directory": {
+                    "summary": "A directory",
+                    "value": {
+                      "kind": "directory",
+                      "module_id": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678",
+                      "path": "src/raft/",
+                      "locations": {
+                        "total": 14000,
+                        "covered": 3020
+                      },
+                      "functions": {
+                        "total": 1063,
+                        "covered": 320
+                      },
+                      "files": {
+                        "total": 41,
+                        "covered": 22
+                      },
+                      "first_reached": {
+                        "run_seconds": 12.7,
+                        "moment": {
+                          "input_hash": "6413218703855891748",
+                          "vtime": "11.0280017"
+                        }
+                      }
+                    }
+                  },
+                  "module": {
+                    "summary": "A module",
+                    "value": {
+                      "kind": "module",
+                      "module_id": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678",
+                      "name": "libraft.so",
+                      "has_catalog": true,
+                      "language": "native",
+                      "instrumentor": "llvm-sancov",
+                      "locations": {
+                        "total": 88190,
+                        "covered": 18120
+                      },
+                      "functions": {
+                        "total": 4211,
+                        "covered": 1688
+                      },
+                      "files": {
+                        "total": 301,
+                        "covered": 140
+                      },
+                      "first_reached": {
+                        "run_seconds": 3.1,
+                        "moment": {
+                          "input_hash": "-3625518438076122494",
+                          "vtime": "2.4898056755774"
+                        }
+                      }
+                    }
+                  },
+                  "run_summary": {
+                    "summary": "The run summary",
+                    "value": {
+                      "kind": "run_summary",
+                      "locations": {
+                        "total": 208623,
+                        "covered": 61240
+                      },
+                      "functions": {
+                        "total": 14084,
+                        "covered": 6810
+                      },
+                      "files": {
+                        "total": 812,
+                        "covered": 455
+                      },
+                      "modules": {
+                        "total": 2,
+                        "covered": 2
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -2244,12 +2810,97 @@
         }
       }
     },
+    "/api/v0/runs/{run_id}/coverage/edges": {
+      "get": {
+        "operationId": "getCoverageEdges",
+        "summary": "Stream newly observed edges per state",
+        "description": "Streams, as newline-delimited JSON (NDJSON), one line per state of the test run that reported newly observed instrumented edges, with how many it reported and when. States that observed no new edges are omitted.\n\nBy default the server returns the states recorded as of the request and closes the connection. With `is_streaming=true` on a live test run, the connection stays open and states recorded later follow until the run finishes. `is_streaming` has no effect on a finished run.",
+        "tags": [
+          "Coverage"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Coverage_Run_Id"
+          },
+          {
+            "name": "is_streaming",
+            "in": "query",
+            "description": "When `true` on a live test run, keep the connection open and stream states that report newly observed edges until the run finishes. When `false`, close the connection once the current states have been returned. Has no effect on a finished run.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A stream of per-state edge discovery counts in NDJSON format. Each line is a JSON object.",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Edge_Discovery"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stream_Error"
+                    }
+                  ]
+                },
+                "example": {
+                  "input_hash": "-3625518438076122494",
+                  "vtime": "17.915179156698287",
+                  "new_edges_observed": {
+                    "aa55249bac0ef78b4a557850d23eccc55cbbdc28": 542
+                  },
+                  "run_seconds": 294.3,
+                  "rollout_id": "143",
+                  "parent_rollout_id": "56",
+                  "campaign_id": "5f0c2b7e9a1d4c38",
+                  "campaign_vm_seconds": 1701.4
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/api/v0/usage": {
       "get": {
         "operationId": "listUsage",
         "summary": "Lists all usage entries",
         "description": "Returns a paginated list of usage line items for runs whose billed end time falls in the half-open window `[start_time, end_time)`. If either time is not provided, the window is unbounded in that direction. Results are ordered by run start time, newest first.",
-        "tags": ["Usage"],
+        "tags": [
+          "Usage"
+        ],
         "parameters": [
           {
             "name": "start_time",
@@ -2359,7 +3010,9 @@
         "operationId": "getUsageSummary",
         "summary": "Gets a total of usage hours used",
         "description": "Gets the total number of runs and usage hours for runs whose billed end time falls in the half-open window `[start_time, end_time)`. If either time is omitted, the window is unbounded in that direction",
-        "tags": ["Usage"],
+        "tags": [
+          "Usage"
+        ],
         "parameters": [
           {
             "name": "start_time",
@@ -2428,7 +3081,7 @@
       "get": {
         "operationId": "getUsageCap",
         "summary": "Gets the tenant's usage cap",
-        "description": "Returns the usage cap set on the tenant: the maximum usage hours usable per entitlement period. Once the tenant's usage for the current entitlement period (as reported by `/api/v0/usage/summary` over that period) reaches the cap, new tests are rejected. The cap is never less than the current period's prepaid quantity; a cap that falls below it, for example after a new period begins or the contract is amended, is raised to the prepaid quantity. While no entitlement period is in force, the most recent period is treated as continuing, both for measuring usage and for the prepaid quantity. Tenants with no cap set receive a null `cap`.",
+        "description": "Returns the usage cap the tenant is held to: the maximum usage hours usable per entitlement period. It is the cap the tenant set on itself and is never above `max_cap`. A tenant that has never set one is held to the default for its plan; a tenant that removed its cap is held to `max_cap`. Once the tenant's usage for the current entitlement period (as reported by `/api/v0/usage/summary` over that period) reaches the cap, new tests are rejected. The cap is never less than the current period's prepaid quantity; a cap that falls below it, for example after a new period begins or the contract is amended, is raised to the prepaid quantity. While no entitlement period is in force, the most recent period is treated as continuing, both for measuring usage and for the prepaid quantity. Tenants held to no cap receive a null `cap`.",
         "tags": [
           "Usage"
         ],
@@ -2466,6 +3119,70 @@
             "$ref": "#/components/responses/InternalError"
           }
         }
+      },
+      "put": {
+        "operationId": "setUsageCap",
+        "summary": "Sets the tenant's usage cap",
+        "description": "Sets the tenant's own usage cap: the maximum usage hours usable per entitlement period. The cap must be at least the current period's prepaid quantity, at least the tenant's usage for the current period (as reported by `/api/v0/usage/summary` over that period), and at most `max_cap` when the tenant has one. A null `cap` removes the tenant's own cap, leaving it held to `max_cap`, or uncapped when `max_cap` is null. Returns the cap now in force.",
+        "tags": [
+          "Usage"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Usage_Cap_Update"
+              },
+              "example": {
+                "cap": 5000
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The tenant's usage cap after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage_Cap"
+                },
+                "example": {
+                  "cap": 5000,
+                  "max_cap": 22400
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
       }
     },
     "/api/v0/usage/{run_id}": {
@@ -2473,7 +3190,9 @@
         "operationId": "getUsage",
         "summary": "Gets usage for a run",
         "description": "Returns the usage for a specific run id",
-        "tags": ["Usage"],
+        "tags": [
+          "Usage"
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -2566,6 +3285,7 @@
     },
     "schemas": {
       "Coverage_Module": {
+        "description": "A module loaded during the run. See the Coverage section for what a module, symbol catalog and location are.",
         "type": "object",
         "required": [
           "module_id",
@@ -2576,41 +3296,41 @@
         "properties": {
           "module_id": {
             "type": "string",
-            "description": "Opaque symbol catalog identifier. Unique within the run. Not necessarily a native build ID."
+            "description": "ID of this module, unique within the run. Treat it as an opaque string and do not parse it."
           },
           "name": {
             "type": "string",
-            "description": "Display label. Not necessarily unique."
+            "description": "A readable name for display, such as a Go module path, a jar file name, or a binary's file name. Two modules can share a name,e.g., two builds of one project."
           },
           "has_catalog": {
             "type": "boolean",
-            "description": "Whether a symbol catalog is available for this module. When false, the module ran coverage-instrumented code but nothing describes its files, functions, or locations: language, instrumentor, and the file and function counts are omitted, and no file, function, or location detail will be available for it. Usually the module's binary was not provided for symbolization when the environment was built."
+            "description": "Whether this module has a symbol catalog. When `false`, the module's code ran with instrumentation callbacks, but nothing says which files, functions or lines its locations belong to, and `language`, `instrumentor`, `num_files`, and `num_functions` are left out. This usually happens when the module's binary was not provided for symbolization when the environment was built."
           },
           "language": {
             "type": "string",
-            "description": "Language recorded in the catalog header. Omitted if unavailable. Values are not a closed enumeration."
+            "description": "Source language, as written in the symbol catalog, e.g., `Go` or `Python`. Omitted if unavailable. Values are not a closed enumeration."
           },
           "instrumentor": {
             "type": "string",
-            "description": "Instrumentor recorded in the catalog header. Omitted if unavailable. Values are not a closed enumeration."
+            "description": "The instrumentor that made the symbol catalog. Omitted if unavailable. Values are not a closed enumeration."
           },
           "num_files": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "Number of distinct file entries in the published catalog. Omitted when has_catalog is false."
+            "description": "Number of distinct file entries in the symbol catalog. Omitted when has_catalog is false."
           },
           "num_functions": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "Number of function entries in the published catalog, grouped by file and qualified function name. Omitted when has_catalog is false."
+            "description": "Number of functions in the symbol catalog. Functions with the same name in different files are counted separately. Omitted when has_catalog is false."
           },
           "num_locations": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "Number of coverage locations in the published catalog or, when has_catalog is false, the number of instrumentation points the program reported when it loaded the module. This is not a count of source lines or hits."
+            "description": "Number of locations in the module. With a symbol catalog, this is the number the symbol catalog lists. Without one, it is the number the program reported when it loaded the module. It is not a count of source lines, and it does not say how many locations ran."
           }
         },
         "additionalProperties": true
@@ -2625,15 +3345,15 @@
         "properties": {
           "instance_id": {
             "type": "string",
-            "description": "Opaque, stable identifier for this instance within the run. Repeated observations of the same (module_id, container_name, program_path) retain the same identifier."
+            "description": "ID of this instance, unique and stable within the run. Treat it as an opaque string and do not parse it."
           },
           "container_name": {
             "type": "string",
-            "description": "Name of the container running the program. Part of the instance identity; container lifetime IDs are not used."
+            "description": "Name of the container the program ran in. Restarting the container keeps the same instance."
           },
           "program_path": {
             "type": "string",
-            "description": "Path to the process's executable, as recorded at runtime. For\ninterpreted programs, this is the interpreter binary. Compared\nexactly as recorded, without normalization or remapping.\n"
+            "description": "Path to the program's executable, as recorded at runtime without normalization or remapping. For interpreted languages such as Python or JavaScript, this is the interpreter, e.g., `/usr/bin/python3`, not your script. So different scripts run by the same interpreter in the same container share one instance."
           }
         },
         "additionalProperties": true,
@@ -2648,12 +3368,12 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "description": "Opaque continuation token marking the next position to examine. It is not an entry identifier. Pass it unchanged as after to resume without repeating entries from this page. For modules, it marks the position immediately after the last returned module. For module instances, it also accounts for positions skipped because they belong to other modules. Always present, including on empty pages; it may advance even when no instances are returned. At the current end of a list, retain this cursor and use it to poll for new entries.",
+            "description": "Token for the next page. Pass it unchanged as `after` in your next request. Do not parse it; it is not the ID of any entry. It is always present, even on an empty page. At the end of the list, keep it and use it later to check for new entries.",
             "minLength": 1
           },
           "has_more": {
             "type": "boolean",
-            "description": "Whether more matching entries were available beyond this page when the request was evaluated. False does not mean the collection is final. Clients may poll using the returned cursor."
+            "description": "Whether more entries were ready when this request was evaluated. `false` means you have caught up, not that the list is final, so new entries can still be added."
           }
         },
         "additionalProperties": true
@@ -2703,7 +3423,9 @@
       "Error_Response": {
         "type": "object",
         "description": "Standard error envelope returned by all error responses.",
-        "required": ["message"],
+        "required": [
+          "message"
+        ],
         "properties": {
           "message": {
             "type": "string",
@@ -2715,8 +3437,10 @@
       },
       "Stream_Error": {
         "type": "object",
-        "description": "An error that may be emitted as an individual line in an NDJSON stream. This occurs when the server encounters an error after the server responds with a `200 OK` status and before the stream completes.",
-        "required": ["error"],
+        "description": "An error that may be emitted as an individual line in an NDJSON stream. This occurs when the server encounters an error after the server responds with a `200 OK` status and before the stream completes. A response sent with a `Cache-Control` header (the logs, build logs and events of a finished test run) never carries this line: on such an error the server closes the connection before the stream completes, so the partial response is not cached.",
+        "required": [
+          "error"
+        ],
         "properties": {
           "error": {
             "type": "string",
@@ -2729,7 +3453,9 @@
       "Run_List_Response": {
         "type": "object",
         "description": "A page of test run summaries returned by the list endpoint. Use `next_cursor` to iterate through all available results.",
-        "required": ["data"],
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -2746,7 +3472,12 @@
       },
       "Run_Summary": {
         "type": "object",
-        "required": ["run_id", "status", "created_at", "launcher"],
+        "required": [
+          "run_id",
+          "status",
+          "created_at",
+          "launcher"
+        ],
         "properties": {
           "run_id": {
             "type": "string",
@@ -2837,7 +3568,9 @@
               },
               "sub_status": {
                 "type": "string",
-                "enum": ["Ready"],
+                "enum": [
+                  "Ready"
+                ],
                 "description": "Indicates whether the run is ready to use. For multiverse debugging sessions, this is `Ready` once the debugging session is ready. For all other runs, this is `Ready` while the run is in progress. Absent otherwise."
               },
               "failure_moment": {
@@ -2862,7 +3595,10 @@
       "Launch_Response": {
         "type": "object",
         "description": "Response returned when a test is successfully launched.",
-        "required": ["runId", "statusCode"],
+        "required": [
+          "runId",
+          "statusCode"
+        ],
         "properties": {
           "runId": {
             "type": "string",
@@ -2881,7 +3617,10 @@
       "Version_Response": {
         "type": "object",
         "description": "Version information returned by the version endpoint.",
-        "required": ["latest_api_version", "release_version"],
+        "required": [
+          "latest_api_version",
+          "release_version"
+        ],
         "properties": {
           "latest_api_version": {
             "type": "string",
@@ -2899,7 +3638,9 @@
       "Launch_MVD_Response": {
         "type": "object",
         "description": "Response returned when a debugging session request is successfully accepted.",
-        "required": ["statusCode"],
+        "required": [
+          "statusCode"
+        ],
         "properties": {
           "runId": {
             "type": "string",
@@ -2915,10 +3656,305 @@
         },
         "additionalProperties": true
       },
+      "Launchers_List_Response": {
+        "type": "object",
+        "description": "A page of test launchers. Use `next_cursor` to iterate through all of them.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Launcher_Detail"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "Opaque pagination cursor. Pass as the `after` query parameter to fetch the next page. Null if no more pages."
+          }
+        }
+      },
+      "Launcher_Detail": {
+        "type": "object",
+        "description": "A launcher, with a schema for the `params` of a launch request to it. To launch in setup mode, as the test launcher does, pass `\"antithesis.is_setup\": \"true\"` in the launch request's `params`; `antithesis.duration` is then ignored.",
+        "required": [
+          "name",
+          "param_schema"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The launcher's programmatic name: the webhook's nb2 file stem. The same value as a run's `launcher`, and the `{launcher_name}` accepted by `POST /api/v1/launch/{launcher_name}`.",
+            "example": "webapp_sim"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The name shown in the test launcher. Omitted when the launcher has none; the test launcher then shows `name`.",
+            "example": "Webapp Sim"
+          },
+          "description": {
+            "type": "string",
+            "description": "A description of the launcher. Omitted when the launcher has none.",
+            "example": "Run bombadil against the webapp"
+          },
+          "param_schema": {
+            "type": "object",
+            "description": "An OpenAPI 3.0 Schema Object describing the body of a [launch request](#op-launchTest) to this launcher: an object whose optional `params` field holds the launcher's parameters. Each property of `params` is a standard schema for the parameter's value: `boolean` and `number` parameters are typed as such, `choice` parameters are a string `enum` of their options, an open `anyOf` of the options and any string when they accept new values, or an `array` of those with `uniqueItems` when several may be chosen, `secret` parameters are a `password` string, `time_interval` parameters are an ISO 8601 `duration` string such as `PT1H`, and other parameters are strings. `choice` parameters with option metadata carry it as `x-choice-metadata`, keyed by option, where each option may have a `display_name` and a `description` (for example `{\"red\": {\"display_name\": \"Red\", \"description\": \"A warm hue\"}}`); `string` parameters with a display hint carry it as `x-display` (`input`, `textarea` or `entrylist`). `params` has open `additionalProperties`, because launch requests may pass parameters that are not described.",
+            "additionalProperties": true
+          }
+        }
+      },
+      "Launch_Params": {
+        "type": "object",
+        "description": "Launch parameters. All parameters are optional. The launcher's own parameters, described by [Get a test launcher](#op-getLauncher), must match their types: `boolean` parameters take a JSON boolean, `number` parameters a JSON number, `choice` parameters one of their options as a string (or, for a multi-select, a list of distinct options), and the rest a string. Numeric values must be within the inclusive JavaScript safe-integer bounds (±2^53 - 1). A value that doesn't fit its parameter returns 400 with an `INVALID_PARAM` error for each one. Booleans and numbers are passed to the launcher in their string form. Other parameters are passed through unchecked.",
+        "properties": {
+          "antithesis.config_image": {
+            "description": "The image version of your config image. This should be a single image version formatted in the same way as those in the `antithesis.images` parameter.",
+            "type": "string",
+            "example": "my-config:latest"
+          },
+          "antithesis.description": {
+            "description": "A description of the test run. Appears in report headers and any emails triggered by the run.",
+            "type": "string",
+            "example": "basic_test on main"
+          },
+          "antithesis.duration": {
+            "description": "Deprecated: use `antithesis.max_compute_hours` instead. Desired duration of the test run in minutes.",
+            "deprecated": true,
+            "type": "number",
+            "example": 30
+          },
+          "antithesis.fault_exclusions": {
+            "type": "string",
+            "description": "Deprecated: use `antithesis.fault_overrides.none` instead, which takes the same value. Only one of these two parameters can have a value."
+          },
+          "antithesis.fault_overrides.high_availability": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) that run under the `high_availability` fault tolerance level instead of the `antithesis.fault_tolerance` of the test run. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
+            "example": "^db-[0-9]+$"
+          },
+          "antithesis.fault_overrides.none": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) to exclude from fault injection. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
+            "example": "^(raft-client|raft-monitor)$"
+          },
+          "antithesis.fault_overrides.resilient": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) that run under the `resilient` fault tolerance level instead of the `antithesis.fault_tolerance` of the test run. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
+            "example": "^db-[0-9]+$"
+          },
+          "antithesis.fault_tolerance": {
+            "description": "The level of faults that Antithesis injects:\\\n`none`: No faults.\\\n`resilient`: Faults that degrade the system without stopping any node or network link: baseline latency, `Slowed` or `Jammed` clogs, node pauses, CPU modulation, thread pausing, and clock skips.\\\n`high_availability`: Everything in `resilient`, plus partitions, `Stopped` clogs, and node termination.\\\n`legacy`: Enables all network faults and thread pausing. Not recommended except for backwards compatibility with a custom notebook.",
+            "type": "string",
+            "enum": [
+              "none",
+              "resilient",
+              "high_availability",
+              "legacy"
+            ],
+            "example": "resilient"
+          },
+          "antithesis.filter_logs_matching": {
+            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching log lines to suppress while the test runs. Suppressed lines can be recovered in the [Multiverse Debugger](/docs/product/debugging/simple_mvd/). Matching is unanchored and case-sensitive, so any line containing a match is suppressed; prefix the pattern with `(?i)` for case-insensitive matching. Lookahead, lookbehind and backreferences are not supported. See [Filtering and retrieving logs](/docs/product/launching_tests/filtering_and_retrieving_logs/).",
+            "type": "string",
+            "example": "(?i)^\\s*(TRACE|DEBUG)\\b"
+          },
+          "antithesis.filter_source_matching": {
+            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching the sources whose output should be suppressed while the test runs. Where `antithesis.filter_logs_matching` selects individual lines by their content, this suppresses a matching source's output in its entirety. A source is the emitter of a log line, usually the name of the process that wrote it; the `source` field on each log line shows the exact names available to match against. The pattern is applied to the source name rather than to the line, and carries the same RE2 restrictions as `antithesis.filter_logs_matching`. This parameter has no equivalent field in the test launcher dialogue. See [Filtering and retrieving logs](/docs/product/launching_tests/filtering_and_retrieving_logs/).",
+            "type": "string",
+            "example": "^metrics-agent$"
+          },
+          "antithesis.images": {
+            "description": "A semicolon-delimited list of container image versions needed in the testing environment. Each entry in the format `[REGISTRY/]NAME(:TAG|@DIGEST)`. In most cases, images are parsed from the orchestration configuration (e.g. `docker-compose.yaml` or `/manifests`) and do not need to be specified here. It is recommended to use a digest over a tag. Images specified by digest will be tagged as `latest` within the Antithesis environment. The default registry is `us-central1-docker.pkg.dev/molten-verve-216720/$TENANT_NAME-repository/`. When images mentioned in the config are also passed via this parameter, the value here overwrites the config. We recommend only using this parameter for images not already mentioned in the config files.",
+            "type": "string",
+            "example": "registry/container_1:tag1; registry/container_2:latest"
+          },
+          "antithesis.integrations.<TYPE>.callback_url": {
+            "description": "The URL to post the run's results to on GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for the format to use for each platform. Replace `<TYPE>` with `github`, `discord`, or `slack`, and set `antithesis.integrations.<TYPE>.token` for the same type.",
+            "type": "string",
+            "example": "https://discord.com/api/webhooks/1234567890123456789/"
+          },
+          "antithesis.integrations.<TYPE>.token": {
+            "description": "A secret that lets Antithesis post the run's results to GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for more details. Replace `<TYPE>` with `github`, `discord`, or `slack`.",
+            "type": "string"
+          },
+          "antithesis.integrations.<TYPE>.notify_on": {
+            "description": "When to post the run's results to GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for more details. Replace `<TYPE>` with `github`, `discord`, or `slack`.\\\n`always`: Post results for every run.\\\n`failure`: Post results only for runs with failing properties or errors.\\\nDefaults to `always`.",
+            "type": "string",
+            "enum": [
+              "always",
+              "failure"
+            ]
+          },
+          "antithesis.is_ephemeral": {
+            "description": "A boolean (represented as `\"true\"` or `\"false\"`) that indicates whether or not the run's results should be reflected in future reports as a historic result. Set to `\"true\"` when kicking off one-off, exploratory runs. Defaults to `\"false\"`.",
+            "type": "boolean"
+          },
+          "antithesis.max_compute_hours": {
+            "type": "string",
+            "description": "The compute hours the test run may use, setup included. A compute hour is a CPU-hour, so the wall-clock length this buys depends on the `antithesis.performance_tier`: on `standard`, 48 compute hours is about one hour. Higher values give more exploration. A launch that passes `antithesis.duration` but not this parameter is sized by the duration. The default, minimum and maximum depend on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "48"
+          },
+          "antithesis.performance_tier": {
+            "description": "The performance tier to use for the test run. Higher tiers explore system states faster through increased parallelism, consuming more core hours. Defaults to \"standard\".",
+            "type": "string",
+            "enum": [
+              "standard",
+              "fast",
+              "turbo"
+            ],
+            "example": "standard"
+          },
+          "antithesis.report.recipients": {
+            "description": "A semicolon-delimited list of email addresses to receive the triage report link. If not specified, emails are sent to the default users configured for the endpoint.",
+            "type": "string",
+            "example": "user1@example.com; user2@example.com"
+          },
+          "antithesis.setup_timeout": {
+            "type": "string",
+            "description": "The most wall-clock minutes setup may take, from when your containers start until setup completes. A test run whose setup takes longer fails with a timeout error, and its report shows the setup done so far. Setup time also counts against `antithesis.max_compute_hours`. `0` means no limit. The default depends on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "10"
+          },
+          "antithesis.source": {
+            "description": "An identifier used to separate property history in reports. Each property's history is generated from all previous runs sharing the same source value. Useful for tracking test history per branch.",
+            "type": "string",
+            "example": "main"
+          },
+          "attrs.<NAME>": {
+            "description": "Arbitrary key-value annotations for the run. Replace `<NAME>` with any name you choose, and pass as many `attrs.*` parameters as you like. Used to filter test runs in the Runs view.",
+            "oneOf": [
+              {
+                "type": "string",
+                "example": "staging"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "run.caller_name": {
+            "description": "The name of the application or script that launched the run, such as `antithesis-trigger-action` or `explore_the_multiverse.sh`.",
+            "type": "string",
+            "example": "antithesis-trigger-action"
+          },
+          "run.caller_type": {
+            "description": "The type of application or script that launched the run.",
+            "type": "string",
+            "enum": [
+              "antithesis_ui",
+              "antithesis_scheduler",
+              "internal_scheduler",
+              "antithesis_cli",
+              "github_action",
+              "snouty",
+              "user",
+              "unknown"
+            ],
+            "example": "github_action"
+          },
+          "run.creator_name": {
+            "description": "A unique identifier for the person who launched the run, directly or indirectly.",
+            "type": "string",
+            "example": "jane.doe"
+          },
+          "run.cron_schedule": {
+            "description": "For recurring runs, a valid cron expression for when the run is scheduled. Omit it, or pass an empty string, for a one-off run.",
+            "type": "string",
+            "example": "0 2 * * 1-5"
+          },
+          "run.team": {
+            "description": "The team responsible for the run. Lets you filter runs by team, separately from the user or repository, which may be shared across teams.",
+            "type": "string",
+            "example": "Payments Team"
+          },
+          "vcs.pr_id": {
+            "description": "For runs started from a GitHub pull request, the PR number.",
+            "type": "string",
+            "example": "482"
+          },
+          "vcs.pr_link": {
+            "description": "For runs started from a GitHub pull request, the link to the PR.",
+            "type": "string",
+            "example": "https://github.com/acme/payments-service/pull/482"
+          },
+          "vcs.pr_owner": {
+            "description": "For runs started from a GitHub pull request, the GitHub username of the PR's author.",
+            "type": "string",
+            "example": "janedoe"
+          },
+          "vcs.pr_title": {
+            "description": "For runs started from a GitHub pull request, the title of the PR.",
+            "type": "string",
+            "example": "Fix duplicate charge on retry"
+          },
+          "vcs.repo_branch": {
+            "description": "For runs started from a version control repository, the branch under test.",
+            "type": "string",
+            "example": "fix/duplicate-charge"
+          },
+          "vcs.repo_name": {
+            "description": "For runs started from a version control repository, the repository name.",
+            "type": "string",
+            "example": "payments-service"
+          },
+          "vcs.repo_owner": {
+            "description": "For runs started from a version control repository, the repository owner.",
+            "type": "string",
+            "example": "acme"
+          },
+          "vcs.repo_type": {
+            "description": "For runs started from a version control repository, the type of version control, such as `github`, `gitlab` or `mercurial`.",
+            "type": "string",
+            "example": "github"
+          },
+          "vcs.system_name": {
+            "description": "A readable name for the system under test that doesn't change between versions.",
+            "type": "string",
+            "example": "Ledger API"
+          },
+          "vcs.version_id": {
+            "description": "A unique identifier for this version of the system under test. For runs started from a version control repository, the hash of the commit under test.",
+            "type": "string",
+            "example": "a1b2c3d4e5f678901234567890abcdef12345678"
+          },
+          "vcs.version_link": {
+            "description": "For runs started from a web-hosted version control repository, a link to the commit under test.",
+            "type": "string",
+            "example": "https://github.com/acme/payments-service/commit/a1b2c3d4e5f678901234567890abcdef12345678"
+          }
+        },
+        "additionalProperties": {
+          "description": "Any custom parameters Antithesis has created for your tenant. Other unrecognized parameters are discarded.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
       "Launch_Error_Response": {
         "type": "object",
-        "description": "Error envelope returned by the launch endpoints (`/api/v1/launch/{launcher_name}` and `/api/v1/launch/debugging`). These endpoints are fronted by the test-launch webhook and report failures with a status code rather than the `Error_Response` `message` envelope used by the other endpoints. A null `runId` is included once a request reaches the test launcher. Some gateway-level rejections (for example authentication or rate limiting) may instead return an empty body.",
-        "required": ["statusCode"],
+        "description": "Error envelope returned by the launch endpoints (`/api/v1/launch/{launcher_name}` and `/api/v1/launch/debugging`). Every error carries `statusCode`. Errors from Antithesis's API also carry a `message`, and a launch whose parameters don't fit the launcher's parameters carries `errors` with an `INVALID_PARAM` entry for each one. A null `runId` is included once a request reaches the test launcher. Some gateway-level rejections (for example authentication or rate limiting) may instead return an empty body.",
+        "required": [
+          "statusCode"
+        ],
         "properties": {
           "statusCode": {
             "type": "integer",
@@ -2929,6 +3965,28 @@
             "type": "string",
             "nullable": true,
             "description": "Always `null` when present. Included once the request reaches the test launcher; omitted for requests rejected before then."
+          },
+          "message": {
+            "type": "string",
+            "description": "A human-readable explanation of the error, when one is available. For invalid launch parameters it is always `Request validation failed.`, and the details are in `errors`."
+          },
+          "errors": {
+            "type": "array",
+            "description": "Present only for invalid launch parameters: one entry per problem.",
+            "items": {
+              "type": "object",
+              "required": [
+                "message"
+              ],
+              "properties": {
+                "message": {
+                  "type": "string",
+                  "description": "A human-readable explanation of this problem, naming the parameter.",
+                  "example": "invalid value for parameter 'antithesis.duration': must be a number"
+                }
+              },
+              "additionalProperties": true
+            }
           }
         },
         "additionalProperties": true
@@ -2936,13 +3994,12 @@
       "Launch_Request": {
         "type": "object",
         "description": "Request body for launching a test.",
-        "required": ["params"],
         "properties": {
           "params": {
             "description": "Launch parameters. All parameters are optional. All vcs.* parameters are filled in by the [Antithesis GitHub Action](https://github.com/antithesishq/antithesis-trigger-action) if the test run is triggered by it; but you can set them by hand.",
             "allOf": [
               {
-                "$ref": "#/components/schemas/Params"
+                "$ref": "#/components/schemas/Launch_Params"
               }
             ]
           }
@@ -2952,7 +4009,9 @@
       "Launch_MVD_Request": {
         "type": "object",
         "description": "Request body for launching a multiverse debugging session.",
-        "required": ["params"],
+        "required": [
+          "params"
+        ],
         "properties": {
           "params": {
             "description": "Launch parameters. All parameters are optional.",
@@ -2968,12 +4027,18 @@
       "Registry_Response": {
         "type": "object",
         "description": "Where this tenant's container images are pushed, and whose login to push with.",
-        "required": ["auth", "registry_url"],
+        "required": [
+          "auth",
+          "registry_url"
+        ],
         "properties": {
           "auth": {
             "type": "string",
-            "enum": ["antithesis", "docker"],
-            "description": "`antithesis`: authenticate to `registry_url` with the same credential as this API. `docker`: use the login already configured in Docker for `registry_url`.",
+            "enum": [
+              "antithesis",
+              "docker"
+            ],
+            "description": "`antithesis`: log in to `registry_url` with the same credential as this API. `docker`: log in with Docker. If you host your own registry, use the login you set up. If you push to the Antithesis registry with legacy auth, use the login we sent you when we set up your tenant.",
             "example": "antithesis"
           },
           "registry_url": {
@@ -2987,7 +4052,11 @@
       "Execute_Command_Request": {
         "type": "object",
         "description": "Request body for executing a command in a test run's in-progress session.",
-        "required": ["moment", "script", "container"],
+        "required": [
+          "moment",
+          "script",
+          "container"
+        ],
         "properties": {
           "moment": {
             "$ref": "#/components/schemas/Moment"
@@ -2999,7 +4068,7 @@
           },
           "container": {
             "type": "string",
-            "description": "Name or ID of the container in which to execute the script. Use `_ANTITHESIS_HOST` to execute directly on the host.",
+            "description": "The container in which to execute the script: its name as its events give it in `source.container` (`<pod>/<container>` on Kubernetes, optionally with `<namespace>/` in front), or its ID. Use `_ANTITHESIS_HOST` to execute directly on the host.",
             "example": "my-service"
           },
           "include_system_logs": {
@@ -3010,7 +4079,7 @@
           "include_filtered_logs": {
             "type": "boolean",
             "default": false,
-            "description": "When true, the streamed output also includes logs that are filtered out of the run's logs by the Retroactive Logging feature. Enabling this adds a short setup step before the command runs; that time does not count toward `timeout_seconds`. Defaults to false."
+            "description": "When true, the streamed output also includes logs that are filtered out of the run's logs by the [Retroactive Logging](/docs/product/launching_tests/filtering_and_retrieving_logs/) feature. Enabling this adds a short setup step before the command runs; that time does not count toward `timeout_seconds`. Defaults to false."
           },
           "timeout_seconds": {
             "type": "integer",
@@ -3037,7 +4106,10 @@
       "Rewarm_Progress": {
         "description": "A progress record in an execute-command stream. Emitted only when the requested `moment` was not warm in the live run and had to be rewarmed from the source run. Every record has `status` `rewarming`. The first record has `percent_complete` 0; later records are monotonic but may skip values. The final record has `percent_complete` 100 and is emitted immediately before the command starts executing. No progress records are emitted once command output begins.",
         "type": "object",
-        "required": ["percent_complete", "status"],
+        "required": [
+          "percent_complete",
+          "status"
+        ],
         "properties": {
           "percent_complete": {
             "type": "integer",
@@ -3048,7 +4120,9 @@
           },
           "status": {
             "type": "string",
-            "enum": ["rewarming"],
+            "enum": [
+              "rewarming"
+            ],
             "description": "Always `rewarming` on a progress record; this is what distinguishes it from a `Command_Termination_Result`. Additional values may be added in future."
           }
         },
@@ -3059,11 +4133,17 @@
         "oneOf": [
           {
             "type": "object",
-            "required": ["status", "exit_code", "end_moment"],
+            "required": [
+              "status",
+              "exit_code",
+              "end_moment"
+            ],
             "properties": {
               "status": {
                 "type": "string",
-                "enum": ["exited"]
+                "enum": [
+                  "exited"
+                ]
               },
               "exit_code": {
                 "type": "integer",
@@ -3084,11 +4164,15 @@
           },
           {
             "type": "object",
-            "required": ["status"],
+            "required": [
+              "status"
+            ],
             "properties": {
               "status": {
                 "type": "string",
-                "enum": ["timed_out"]
+                "enum": [
+                  "timed_out"
+                ]
               },
               "last_moment": {
                 "description": "The latest command-output moment observed before the timeout, if any. This is informational and does not imply that the command stopped executing.",
@@ -3109,7 +4193,9 @@
       "Search_Request": {
         "type": "object",
         "description": "Request body for searching events with the event sets.",
-        "required": ["query"],
+        "required": [
+          "query"
+        ],
         "properties": {
           "query": {
             "type": "string",
@@ -3149,7 +4235,9 @@
       "Search_Count_Request": {
         "type": "object",
         "description": "Request body for counting events that match an event set query.",
-        "required": ["query"],
+        "required": [
+          "query"
+        ],
         "properties": {
           "query": {
             "type": "string",
@@ -3177,7 +4265,9 @@
       "Search_Count_Response": {
         "type": "object",
         "description": "Response returned by the event search count endpoint.",
-        "required": ["count"],
+        "required": [
+          "count"
+        ],
         "properties": {
           "count": {
             "type": "integer",
@@ -3204,28 +4294,48 @@
           },
           "antithesis.duration": {
             "type": "string",
-            "description": "Desired duration of the test run in minutes.",
+            "description": "Deprecated: use `antithesis.max_compute_hours` instead. Desired duration of the test run in minutes.",
+            "deprecated": true,
             "example": "30"
           },
           "antithesis.fault_exclusions": {
             "type": "string",
-            "description": "A regular expression that identifies containers (or pods, on Kubernetes) that are excluded from fault injection. Defaults to no exclusions.\\\nThe expression is matched against the container name and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. The maximum length is 1024 characters.\\\nThread pausing faults are not affected, because they are not scoped to a container.",
+            "description": "Deprecated: use `antithesis.fault_overrides.none` instead, which takes the same value. Only one of these two parameters can have a value."
+          },
+          "antithesis.fault_overrides.high_availability": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) that run under the `high_availability` fault tolerance level instead of the `antithesis.fault_tolerance` of the test run. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
+            "example": "^db-[0-9]+$"
+          },
+          "antithesis.fault_overrides.none": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) to exclude from fault injection. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
             "example": "^(raft-client|raft-monitor)$"
+          },
+          "antithesis.fault_overrides.resilient": {
+            "type": "string",
+            "description": "A regular expression that identifies containers (or pods, on Kubernetes) that run under the `resilient` fault tolerance level instead of the `antithesis.fault_tolerance` of the test run. Defaults to no containers.\\\nThe expression is matched against the container name (or Kubernetes pod name) and uses the [Rust regex](https://docs.rs/regex/latest/regex/#syntax) syntax, which does not support lookaround or backreferences. To name several containers, join them with `|`. The combined length of all your `antithesis.fault_overrides` expressions must be at most 1024 characters.\\\nThread pausing and clock skips are not affected, because they are not scoped to a container. They always follow `antithesis.fault_tolerance`.",
+            "example": "^db-[0-9]+$"
           },
           "antithesis.fault_tolerance": {
             "type": "string",
-            "enum": ["none", "resilient", "high_availability", "legacy"],
+            "enum": [
+              "none",
+              "resilient",
+              "high_availability",
+              "legacy"
+            ],
             "description": "The level of faults that Antithesis injects:\\\n`none`: No faults.\\\n`resilient`: Faults that degrade the system without stopping any node or network link: baseline latency, `Slowed` or `Jammed` clogs, node pauses, CPU modulation, thread pausing, and clock skips.\\\n`high_availability`: Everything in `resilient`, plus partitions, `Stopped` clogs, and node termination.\\\n`legacy`: Enables all network faults and thread pausing. Not recommended except for backwards compatibility with a custom notebook.",
             "example": "resilient"
           },
           "antithesis.filter_logs_matching": {
             "type": "string",
-            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching log lines to suppress while the test runs. Suppressed lines can be recovered in the [Multiverse Debugger](/docs/product/debugging/simple_mvd/). Matching is unanchored and case-sensitive, so any line containing a match is suppressed; prefix the pattern with `(?i)` for case-insensitive matching. Lookahead, lookbehind and backreferences are not supported. See [Retroactive logging](/docs/product/launching_tests/#retroactive-logging).",
+            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching log lines to suppress while the test runs. Suppressed lines can be recovered in the [Multiverse Debugger](/docs/product/debugging/simple_mvd/). Matching is unanchored and case-sensitive, so any line containing a match is suppressed; prefix the pattern with `(?i)` for case-insensitive matching. Lookahead, lookbehind and backreferences are not supported. See [Filtering and retrieving logs](/docs/product/launching_tests/filtering_and_retrieving_logs/).",
             "example": "(?i)^\\s*(TRACE|DEBUG)\\b"
           },
           "antithesis.filter_source_matching": {
             "type": "string",
-            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching the sources whose output should be suppressed while the test runs. Where `antithesis.filter_logs_matching` selects individual lines by their content, this suppresses a matching source's output in its entirety. A source is the emitter of a log line, usually the name of the process that wrote it; the `source` field on each log line shows the exact names available to match against. The pattern is applied to the source name rather than to the line, and carries the same RE2 restrictions as `antithesis.filter_logs_matching`. This parameter has no equivalent field in the test launcher dialogue. See [Retroactive logging](/docs/product/launching_tests/#retroactive-logging).",
+            "description": "An [RE2](https://github.com/google/re2/wiki/Syntax) pattern matching the sources whose output should be suppressed while the test runs. Where `antithesis.filter_logs_matching` selects individual lines by their content, this suppresses a matching source's output in its entirety. A source is the emitter of a log line, usually the name of the process that wrote it; the `source` field on each log line shows the exact names available to match against. The pattern is applied to the source name rather than to the line, and carries the same RE2 restrictions as `antithesis.filter_logs_matching`. This parameter has no equivalent field in the test launcher dialogue. See [Filtering and retrieving logs](/docs/product/launching_tests/filtering_and_retrieving_logs/).",
             "example": "^metrics-agent$"
           },
           "antithesis.images": {
@@ -3233,15 +4343,44 @@
             "description": "A semicolon-delimited list of container image versions needed in the testing environment. Each entry in the format `[REGISTRY/]NAME(:TAG|@DIGEST)`. In most cases, images are parsed from the orchestration configuration (e.g. `docker-compose.yaml` or `/manifests`) and do not need to be specified here. It is recommended to use a digest over a tag. Images specified by digest will be tagged as `latest` within the Antithesis environment. The default registry is `us-central1-docker.pkg.dev/molten-verve-216720/$TENANT_NAME-repository/`. When images mentioned in the config are also passed via this parameter, the value here overwrites the config. We recommend only using this parameter for images not already mentioned in the config files.",
             "example": "registry/container_1:tag1; registry/container_2:latest"
           },
+          "antithesis.integrations.<TYPE>.callback_url": {
+            "type": "string",
+            "description": "The URL to post the run's results to on GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for the format to use for each platform. Replace `<TYPE>` with `github`, `discord`, or `slack`, and set `antithesis.integrations.<TYPE>.token` for the same type.",
+            "example": "https://discord.com/api/webhooks/1234567890123456789/"
+          },
+          "antithesis.integrations.<TYPE>.token": {
+            "type": "string",
+            "description": "A secret that lets Antithesis post the run's results to GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for more details. Replace `<TYPE>` with `github`, `discord`, or `slack`."
+          },
+          "antithesis.integrations.<TYPE>.notify_on": {
+            "type": "string",
+            "enum": [
+              "always",
+              "failure"
+            ],
+            "description": "When to post the run's results to GitHub, Discord, or Slack. See [Tooling integrations](/docs/setup/tooling_integrations/) for more details. Replace `<TYPE>` with `github`, `discord`, or `slack`.\\\n`always`: Post results for every run.\\\n`failure`: Post results only for runs with failing properties or errors.\\\nDefaults to `always`."
+          },
           "antithesis.is_ephemeral": {
             "type": "string",
             "nullable": true,
-            "enum": ["true", "false"],
+            "enum": [
+              "true",
+              "false"
+            ],
             "description": "A boolean (represented as `\"true\"` or `\"false\"`) that indicates whether or not the run's results should be reflected in future reports as a historic result. Set to `\"true\"` when kicking off one-off, exploratory runs. Defaults to `\"false\"`."
+          },
+          "antithesis.max_compute_hours": {
+            "type": "string",
+            "description": "The compute hours the test run may use, setup included. A compute hour is a CPU-hour, so the wall-clock length this buys depends on the `antithesis.performance_tier`: on `standard`, 48 compute hours is about one hour. Higher values give more exploration. A launch that passes `antithesis.duration` but not this parameter is sized by the duration. The default, minimum and maximum depend on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "48"
           },
           "antithesis.performance_tier": {
             "type": "string",
-            "enum": ["standard", "fast", "turbo"],
+            "enum": [
+              "standard",
+              "fast",
+              "turbo"
+            ],
             "description": "The performance tier to use for the test run. Higher tiers explore system states faster through increased parallelism, consuming more core hours. Defaults to \"standard\".",
             "example": "standard"
           },
@@ -3249,6 +4388,11 @@
             "type": "string",
             "description": "A semicolon-delimited list of email addresses to receive the triage report link. If not specified, emails are sent to the default users configured for the endpoint.",
             "example": "user1@example.com; user2@example.com"
+          },
+          "antithesis.setup_timeout": {
+            "type": "string",
+            "description": "The most wall-clock minutes setup may take, from when your containers start until setup completes. A test run whose setup takes longer fails with a timeout error, and its report shows the setup done so far. Setup time also counts against `antithesis.max_compute_hours`. `0` means no limit. The default depends on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "10"
           },
           "antithesis.source": {
             "type": "string",
@@ -3267,8 +4411,7 @@
           },
           "run.caller_type": {
             "type": "string",
-            "enum": ["antithesis_ui", "antithesis_scheduler", "internal_scheduler", "antithesis_cli", "github_action", "snouty", "user", "unknown"],
-            "description": "The type of application or script that launched the run.",
+            "description": "The type of application or script that launched the run. Supported values include `antithesis_ui`, `antithesis_scheduler`, `internal_scheduler`, `antithesis_cli`, `github_action`, `snouty`, `user`, and `unknown`.",
             "example": "github_action"
           },
           "run.creator_name": {
@@ -3344,7 +4487,7 @@
         },
         "additionalProperties": {
           "type": "string",
-          "description": "Tooling integration parameters (`antithesis.integrations.<type>.callback_url` and `antithesis.integrations.<type>.token`, where type is `github`, `discord`, or `slack`), and any custom parameters Antithesis has created for your tenant. Other unrecognized parameters are discarded."
+          "description": "Any custom parameters Antithesis has created for your tenant. Other unrecognized parameters are discarded."
         }
       },
       "MVD_Params": {
@@ -3378,6 +4521,16 @@
                 "type": "string",
                 "description": "A description of the debugging event or session.",
                 "example": "Investigate the failed assertion at this moment"
+              },
+              "antithesis.debugging.duration": {
+                "type": "string",
+                "description": "Length of the debugging session in minutes, clamped to between 30 and 360. Defaults to 60. Ignored when `antithesis.max_compute_hours` is passed.",
+                "example": "60"
+              },
+              "antithesis.max_compute_hours": {
+                "type": "string",
+                "description": "The compute hours the debugging session may use. The session runs on a machine that for most runs has 48 cores, so 48 compute hours is about one hour. Values below 16 are raised to 16. Sizes the session instead of `antithesis.debugging.duration` when passed.",
+                "example": "48"
               },
               "antithesis.report.recipients": {
                 "type": "string",
@@ -3415,6 +4568,16 @@
                 "description": "A description of the debugging event or session.",
                 "example": "Investigate the failed assertion at this moment"
               },
+              "antithesis.debugging.duration": {
+                "type": "string",
+                "description": "Length of the debugging session in minutes, clamped to between 30 and 360. Defaults to 60. Ignored when `antithesis.max_compute_hours` is passed.",
+                "example": "60"
+              },
+              "antithesis.max_compute_hours": {
+                "type": "string",
+                "description": "The compute hours the debugging session may use. The session runs on a machine that for most runs has 48 cores, so 48 compute hours is about one hour. Values below 16 are raised to 16. Sizes the session instead of `antithesis.debugging.duration` when passed.",
+                "example": "48"
+              },
               "antithesis.report.recipients": {
                 "type": "string",
                 "description": "A semicolon-delimited list of email addresses that receive the link to the debugging session when ready. If not specified, emails are sent to the default users configured for the endpoint.",
@@ -3427,7 +4590,9 @@
       "Event": {
         "type": "object",
         "description": "A single event. Each event includes its moment information. Fields vary by event source.",
-        "required": ["moment"],
+        "required": [
+          "moment"
+        ],
         "properties": {
           "moment": {
             "$ref": "#/components/schemas/Moment"
@@ -3438,7 +4603,10 @@
       "Moment": {
         "type": "object",
         "description": "Identifies a specific moment in the run's execution timeline.",
-        "required": ["input_hash", "vtime"],
+        "required": [
+          "input_hash",
+          "vtime"
+        ],
         "properties": {
           "input_hash": {
             "type": "string",
@@ -3456,7 +4624,10 @@
       "Build_Log_Line": {
         "type": "object",
         "description": "A single build log line.",
-        "required": ["timestamp", "text"],
+        "required": [
+          "timestamp",
+          "text"
+        ],
         "properties": {
           "timestamp": {
             "type": "string",
@@ -3466,7 +4637,10 @@
           },
           "stream": {
             "type": "string",
-            "enum": ["stdout", "stderr"],
+            "enum": [
+              "stdout",
+              "stderr"
+            ],
             "description": "Whether this line is from standard output or standard error."
           },
           "text": {
@@ -3510,7 +4684,11 @@
       "Property_Base": {
         "type": "object",
         "description": "Shared fields for all property results. A property result from a test run. Properties with `is_group` set to true represent a group property that contain other individual properties; individual properties within that group reference it via the `group` field.",
-        "required": ["name", "status", "is_event"],
+        "required": [
+          "name",
+          "status",
+          "is_event"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -3582,7 +4760,9 @@
             "properties": {
               "is_event": {
                 "description": "Always `true` for event properties. Discriminates this branch of the `oneOf`.",
-                "enum": [true]
+                "enum": [
+                  true
+                ]
               },
               "examples": {
                 "type": "array",
@@ -3613,7 +4793,9 @@
             "properties": {
               "is_event": {
                 "description": "Always `false` for non-event properties. Discriminates this branch of the `oneOf`.",
-                "enum": [false]
+                "enum": [
+                  false
+                ]
               },
               "examples": {
                 "type": "array",
@@ -3651,7 +4833,14 @@
       },
       "Run_Status": {
         "type": "string",
-        "enum": ["starting", "in_progress", "completed", "cancelled", "incomplete", "unknown"],
+        "enum": [
+          "starting",
+          "in_progress",
+          "completed",
+          "cancelled",
+          "incomplete",
+          "unknown"
+        ],
         "description": "Current lifecycle status of a test run. `starting`: the run is being set up. `in_progress`: the run is actively running. `completed`: the run finished successfully. `cancelled`: the run was cancelled before completion. `incomplete`: the run did not complete successfully. `unknown`: the status of the run is unknown."
       },
       "First_Reached": {
@@ -3678,13 +4867,290 @@
         },
         "additionalProperties": true
       },
+      "Coverage_Counts": {
+        "type": "object",
+        "description": "Total and covered counts for a set of items. An item is covered if the run reached it at least once on any branch.",
+        "required": [
+          "total",
+          "covered"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "description": "Items in the symbol catalog.",
+            "example": 401
+          },
+          "covered": {
+            "type": "integer",
+            "description": "Items the run reached.",
+            "example": 312
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Catalog_Counts": {
+        "type": "object",
+        "description": "Total and covered counts for a module's files or functions. `covered` is omitted for a module without a catalog, whose reached locations can't be attributed to files or functions.",
+        "required": [
+          "total"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "description": "Items in the symbol catalog.",
+            "example": 4211
+          },
+          "covered": {
+            "type": "integer",
+            "description": "Items the run reached. Omitted when the module has no catalog.",
+            "example": 1688
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Summary_Root": {
+        "type": "object",
+        "description": "Coverage of the whole run, totalled over every module. Sent last, and only when the request names no `module_id`.",
+        "required": [
+          "kind",
+          "locations",
+          "modules"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "run_summary"
+            ],
+            "description": "What the line summarizes."
+          },
+          "locations": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "functions": {
+            "description": "Functions in the run's catalogued modules. Omitted when locations were reached but no module has a catalog.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Coverage_Counts"
+              }
+            ]
+          },
+          "files": {
+            "description": "Source files in the run's catalogued modules. Omitted when locations were reached but no module has a catalog.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Coverage_Counts"
+              }
+            ]
+          },
+          "modules": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Summary_Module": {
+        "type": "object",
+        "description": "Coverage of one module, totalled over all its locations.",
+        "required": [
+          "kind",
+          "module_id",
+          "name",
+          "has_catalog",
+          "locations"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "module"
+            ],
+            "description": "What the line summarizes."
+          },
+          "module_id": {
+            "type": "string",
+            "description": "Opaque ID of the module, as returned by the modules listing.",
+            "example": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name; see the modules listing for how it is derived.",
+            "example": "libraft.so"
+          },
+          "has_catalog": {
+            "type": "boolean",
+            "description": "Whether the module's symbol catalog was available. Without one, only location counts are known."
+          },
+          "language": {
+            "type": "string",
+            "description": "Source language recorded in the catalog. Omitted without one.",
+            "example": "native"
+          },
+          "instrumentor": {
+            "type": "string",
+            "description": "Instrumentor recorded in the catalog. Omitted without one.",
+            "example": "llvm-sancov"
+          },
+          "locations": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "functions": {
+            "description": "Omitted when the module's function count is unknown.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Coverage_Catalog_Counts"
+              }
+            ]
+          },
+          "files": {
+            "description": "Omitted when the module's file count is unknown.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Coverage_Catalog_Counts"
+              }
+            ]
+          },
+          "first_reached": {
+            "$ref": "#/components/schemas/First_Reached"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Summary_Directory": {
+        "type": "object",
+        "description": "Coverage of one directory of a module's source tree, totalled over the files beneath it.",
+        "required": [
+          "kind",
+          "module_id",
+          "path",
+          "locations",
+          "functions",
+          "files"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "directory"
+            ],
+            "description": "What the line summarizes."
+          },
+          "module_id": {
+            "type": "string",
+            "description": "Opaque ID of the module, as returned by the modules listing.",
+            "example": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678"
+          },
+          "path": {
+            "type": "string",
+            "description": "The directory's path as recorded at build time, ending in `/`.",
+            "example": "src/raft/"
+          },
+          "locations": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "functions": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "files": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "first_reached": {
+            "$ref": "#/components/schemas/First_Reached"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Summary_File": {
+        "type": "object",
+        "description": "Coverage of one source file.",
+        "required": [
+          "kind",
+          "module_id",
+          "path",
+          "locations",
+          "functions"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file"
+            ],
+            "description": "What the line summarizes."
+          },
+          "module_id": {
+            "type": "string",
+            "description": "Opaque ID of the module, as returned by the modules listing.",
+            "example": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678"
+          },
+          "path": {
+            "type": "string",
+            "description": "Path as recorded at build time, never remapped.",
+            "example": "src/raft/append.cc"
+          },
+          "locations": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "functions": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "first_reached": {
+            "$ref": "#/components/schemas/First_Reached"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Coverage_Summary_Function": {
+        "type": "object",
+        "description": "Coverage of one function. A function is covered if any of its instrumented locations was reached.",
+        "required": [
+          "kind",
+          "module_id",
+          "name",
+          "locations"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "function"
+            ],
+            "description": "What the line summarizes."
+          },
+          "module_id": {
+            "type": "string",
+            "description": "Opaque ID of the module, as returned by the modules listing.",
+            "example": "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678"
+          },
+          "path": {
+            "type": "string",
+            "description": "Source file holding the function, as recorded at build time. Omitted if the compiler recorded none.",
+            "example": "src/raft/append.cc"
+          },
+          "class": {
+            "type": "string",
+            "description": "Class or type enclosing the function; see `class` on a location. Omitted for functions outside any class."
+          },
+          "name": {
+            "type": "string",
+            "description": "Function name, demangled where possible.",
+            "example": "raft::Log::append"
+          },
+          "locations": {
+            "$ref": "#/components/schemas/Coverage_Counts"
+          },
+          "first_reached": {
+            "$ref": "#/components/schemas/First_Reached"
+          }
+        },
+        "additionalProperties": true
+      },
       "Location_Coverage": {
         "type": "object",
         "description": "One instrumented location, with whether and when the run first reached it.",
         "required": [
           "module_id",
-          "address",
-          "function"
+          "address"
         ],
         "properties": {
           "module_id": {
@@ -3704,7 +5170,7 @@
           },
           "function": {
             "type": "string",
-            "description": "Function containing this location, demangled where possible.",
+            "description": "Function containing this location, demangled where possible. Omitted for coverage recorded in uncatalogued modules.",
             "example": "raft::Log::append"
           },
           "class": {
@@ -3736,6 +5202,66 @@
           }
         },
         "additionalProperties": true
+      },
+      "Edge_Discovery": {
+        "type": "object",
+        "description": "A state of the test run that observed instrumented edges for the first time.",
+        "required": [
+          "input_hash",
+          "vtime",
+          "new_edges_observed",
+          "run_seconds"
+        ],
+        "properties": {
+          "input_hash": {
+            "type": "string",
+            "description": "Input hash of the state's moment.",
+            "example": "-3625518438076122494"
+          },
+          "vtime": {
+            "type": "string",
+            "description": "The virtual time value identifying the moment.",
+            "example": "398.4898056755774"
+          },
+          "new_edges_observed": {
+            "type": "object",
+            "description": "The number of locations newly covered in this `input_hash`, broken down by module ID.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "description": "The number of locations newly covered in this `input_hash` for this module ID.",
+              "example": 542
+            }
+          },
+          "run_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds since the fuzzer launched when the state was recorded.",
+            "example": 294.3
+          },
+          "rollout_id": {
+            "type": "string",
+            "description": "The rollout the state belongs to. Omitted if no rollout preceded the state on its branch of the run.",
+            "example": "143"
+          },
+          "parent_rollout_id": {
+            "type": "string",
+            "description": "The rollout that `rollout_id` branched from. Omitted if that rollout did not branch from another rollout.",
+            "example": "56"
+          },
+          "campaign_id": {
+            "type": "string",
+            "description": "The campaign the state belongs to. Omitted if the state did not belong to a campaign.",
+            "example": "5f0c2b7e9a1d4c38"
+          },
+          "campaign_vm_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Total VM time, in seconds, that the state's fuzzing campaign had used running the software when the state finished, summed across all VMs working in parallel. Omitted if the state did not belong to a fuzzing campaign.",
+            "example": 1701.4
+          }
+        }
       },
       "Creator_Info": {
         "type": "object",
@@ -3769,7 +5295,9 @@
       "Usage_List_Response": {
         "type": "object",
         "description": "A page of usage line items returned by the list endpoint. Use `next_cursor` to iterate through all available results.",
-        "required": ["data"],
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "type": "array",
@@ -3782,13 +5310,17 @@
             "nullable": true,
             "description": "Opaque pagination cursor. Pass as the `after` query parameter to fetch the next page. Null if no more pages."
           }
-
         }
       },
       "Usage_Entry": {
         "type": "object",
         "description": "A line item entry for the usage hours associated with a specific run.",
-        "required": ["run_id", "hours", "start_time", "end_time"],
+        "required": [
+          "run_id",
+          "hours",
+          "start_time",
+          "end_time"
+        ],
         "properties": {
           "run_id": {
             "type": "string",
@@ -3814,9 +5346,24 @@
           }
         }
       },
+      "Usage_Cap_Update": {
+        "type": "object",
+        "description": "A change to the tenant's own usage cap.",
+        "required": [
+          "cap"
+        ],
+        "properties": {
+          "cap": {
+            "type": "number",
+            "nullable": true,
+            "description": "The new cap, in usage hours per entitlement period. Null removes the tenant's own cap, leaving it held to `max_cap`.",
+            "example": 5000
+          }
+        }
+      },
       "Usage_Cap": {
         "type": "object",
-        "description": "The usage cap set on the tenant.",
+        "description": "The usage cap the tenant is held to.",
         "required": [
           "cap",
           "max_cap"
@@ -3825,13 +5372,13 @@
           "cap": {
             "type": "number",
             "nullable": true,
-            "description": "The maximum usage hours usable per entitlement period. At least the current period's prepaid quantity. Null if no cap is set.",
+            "description": "The maximum usage hours usable per entitlement period. At least the current period's prepaid quantity and at most `max_cap`. Null if the tenant is held to no cap.",
             "example": 5000
           },
           "max_cap": {
             "type": "number",
             "nullable": true,
-            "description": "The highest cap the tenant may set on itself. Null when the tenant cannot set its own cap.",
+            "description": "The tenant's max cap: the highest cap it may set on itself. Null when the tenant cannot set its own cap.",
             "example": 22400
           }
         }
@@ -3839,7 +5386,10 @@
       "Usage_Summary": {
         "type": "object",
         "description": "A summary of the total number of billable runs and usage hours for the requested period.",
-        "required": ["total_hours", "run_count"],
+        "required": [
+          "total_hours",
+          "run_count"
+        ],
         "properties": {
           "total_hours": {
             "type": "number",
@@ -4050,6 +5600,19 @@
             },
             "example": {
               "message": "An unexpected error occurred. Please try again later."
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The tenant has no initialized deployment yet.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error_Response"
+            },
+            "example": {
+              "message": "Conflict: tenant has no initialized deployment yet"
             }
           }
         }

@@ -101,6 +101,10 @@ that over brevity or reuse.
   to bottom, with no forward jumps. Put the main public function last, before
   the test module. Apply this to each file that you add or rewrite, test
   modules included. Do not reorder an existing file only for this rule.
+- Put each `impl` block in the file that defines its type, directly after the
+  type or after another `impl` of it, with no other item between them. A
+  type generated in another module, or a trait or method that only tests use,
+  is the exception. Fix the impls in each file that you change.
 - Give a general-purpose renderer or utility (a tree, a table) its own module,
   with no domain types, so other commands can use it.
 - Give data a type that names it. A struct with named fields, not a tuple or

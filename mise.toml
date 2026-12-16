@@ -6,6 +6,9 @@ uv = "0.13.13"
 typos = "1.53.0"
 shellcheck = "0.12.0"
 taplo = "0.10.0"
+# Keeps src/openapi.json in one format, so that a refresh diff shows only
+# changes to the spec. scripts/refresh-openapi.py writes it with `jq .` too.
+jq = "1.8.2"
 actionlint = "1.7.12"
 zizmor = "1.33.1"
 # cargo-deny stopped shipping an Intel macOS binary in 0.21.0. On an Intel
@@ -61,6 +64,7 @@ depends = [
     "lint:shear",
     "lint:deny",
     "lint:mcp",
+    "lint:openapi",
 ]
 run = "echo '✓ lint: all checks passed'"
 
@@ -126,6 +130,13 @@ run = ["mcp-publisher validate", "echo '✓ lint:mcp passed'"]
 env = { RUST_LOG = "warn" }
 run = ["taplo fmt --check", "echo '✓ lint:taplo passed'"]
 
+[tasks."lint:openapi"]
+description = "Check that the vendored OpenAPI files are in `jq .` format"
+run = [
+    "for f in src/openapi.json src/openapi.provenance.json; do jq . \"$f\" | cmp -s - \"$f\" || { echo \"$f is not in jq format; run mise run fmt:openapi\"; exit 1; }; done",
+    "echo '✓ lint:openapi passed'",
+]
+
 [tasks."lint:nixfmt"]
 # npins generates npins/default.nix, so its format is not ours to keep. mise
 # has nixfmt for Linux only, so on macOS run this task from the nix shell.
@@ -153,8 +164,8 @@ run = [
 ]
 
 [tasks.fmt]
-description = "Format the Rust, TOML, Nix and Python files"
-depends = ["fmt:rust", "fmt:toml", "fmt:nix", "fmt:python"]
+description = "Format the Rust, TOML, Nix, Python and OpenAPI files"
+depends = ["fmt:rust", "fmt:toml", "fmt:nix", "fmt:python", "fmt:openapi"]
 run = "echo '✓ fmt: all files formatted'"
 
 [tasks."fmt:rust"]
@@ -169,6 +180,12 @@ run = ["taplo fmt", "echo '✓ fmt:toml done'"]
 run = [
     "git ls-files -z '*.nix' ':!:npins/*' | xargs -0 nixfmt",
     "echo '✓ fmt:nix done'",
+]
+
+[tasks."fmt:openapi"]
+run = [
+    "for f in src/openapi.json src/openapi.provenance.json; do jq . \"$f\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f\"; done",
+    "echo '✓ fmt:openapi done'",
 ]
 
 [tasks."fmt:python"]

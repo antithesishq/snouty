@@ -98,7 +98,8 @@ that over brevity or reuse.
 
 - Order a module top to bottom: define each type, function and constant
   before the code that references it, so a reviewer reads the file once, top
-  to bottom, with no forward jumps. Put the entry point last. Apply this to
+  to bottom, with no forward jumps. Put the main public function last, before
+  the test module. Apply this to
   each file that you add or rewrite, test modules included. Do not reorder an
   existing file only for this rule.
 - Give a general-purpose renderer or utility (a tree, a table) its own module,

@@ -88,19 +88,19 @@ pub fn api_key_line(api_key: &str) -> String {
 /// reached any other way fails the push (see `ContainerRuntime::image_push`).
 pub const TEST_REGISTRY_VAR: &str = "SNOUTY_TEST_REGISTRY";
 
-pub struct OCIRegistry {
-    host_port: String,
-    /// The container this handle started, or `None` when the registry came from
-    /// [`TEST_REGISTRY_VAR`] — someone else's to stop.
-    owned: Option<OwnedRegistry>,
-}
-
 struct OwnedRegistry {
     child: Child,
     runtime: String,
     container_name: String,
     /// The container's stderr, kept so a start failure can say why.
     log: tempfile::NamedTempFile,
+}
+
+pub struct OCIRegistry {
+    host_port: String,
+    /// The container this handle started, or `None` when the registry came from
+    /// [`TEST_REGISTRY_VAR`] — someone else's to stop.
+    owned: Option<OwnedRegistry>,
 }
 
 impl OCIRegistry {
@@ -1440,40 +1440,67 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
         ];
         return (200, lines.join("\n") + "\n");
     }
-    if !mock_run_known(run_id) {
+    // run-3: a module built without debug info, so no file and no position.
+    // Its reached locations interleave with unreached ones in address order.
+    let locations: Vec<serde_json::Value> = if run_id == "run-3" {
+        [
+            ("1", "antithesis_init", true),
+            ("2", "antithesis_init", false),
+            ("3", "antithesis_init", false),
+            ("4", "antithesis_init", true),
+            ("5", "antithesis_init", true),
+            ("6", "nodebug::idle", false),
+            ("7", "nodebug::idle", false),
+        ]
+        .into_iter()
+        .map(|(address, function, reached)| {
+            let mut location = serde_json::json!({
+                "module_id": "5d1e0b0e4c3f2a1b", "address": address, "function": function,
+            });
+            if reached {
+                location["first_reached"] = serde_json::json!({
+                    "run_seconds": 2.5,
+                    "moment": {"input_hash": "77", "vtime": "0.75"},
+                });
+            }
+            location
+        })
+        .collect()
+    } else if !mock_run_known(run_id) {
         return mock_run_not_found(run_id);
-    }
-    let locations = [
-        main("1", "rusthello::main", 13, Some("12.846102431882170")),
-        main(
-            "2",
-            "<rusthello::Spinner>::spin",
-            7,
-            Some("12.851377005412904"),
-        ),
-        main("3", "<rusthello::Spinner>::spin", 9, None),
-        location(rust, "4", "src/work.rs", "rusthello::work::step", 4, None),
-        location(
-            rust,
-            "5",
-            "src/work.rs",
-            "rusthello::work::step",
-            4,
-            Some("13.5"),
-        ),
-        {
-            let mut go = location(
-                "go-20e55e2f1623",
-                "1",
-                "internal/work/spin.go",
-                "Spin",
-                17,
-                Some("140.17209334451"),
-            );
-            go["class"] = serde_json::json!("Worker");
-            go
-        },
-    ];
+    } else {
+        vec![
+            main("1", "rusthello::main", 13, Some("12.846102431882170")),
+            main(
+                "2",
+                "<rusthello::Spinner>::spin",
+                7,
+                Some("12.851377005412904"),
+            ),
+            main("3", "<rusthello::Spinner>::spin", 9, None),
+            location(rust, "4", "src/work.rs", "rusthello::work::step", 4, None),
+            location(
+                rust,
+                "5",
+                "src/work.rs",
+                "rusthello::work::step",
+                4,
+                Some("13.5"),
+            ),
+            {
+                let mut go = location(
+                    "go-20e55e2f1623",
+                    "1",
+                    "internal/work/spin.go",
+                    "Spin",
+                    17,
+                    Some("140.17209334451"),
+                );
+                go["class"] = serde_json::json!("Worker");
+                go
+            },
+        ]
+    };
     let module_id = mock_query_param(query, "module_id");
     let lines: Vec<String> = locations
         .into_iter()

@@ -125,9 +125,7 @@ fn render_modules_table(modules: &[ModuleInstances], detail: bool, width: usize)
 
 /// `7 modules · run in progress (more modules may load)`.
 fn modules_status_line(modules: usize, status: &RunStatus) -> String {
-    // The generated `Display` of `RunStatus` is the wire value, `in_progress`.
-    let status_words = status.to_string().replace('_', " ");
-    let mut line = format!("{} · run {status_words}", count(modules, "module"));
+    let mut line = format!("{} · run {}", count(modules, "module"), status.words());
     if !status.is_terminal() {
         line.push_str(" (more modules may load)");
     }

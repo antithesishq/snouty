@@ -59,14 +59,6 @@ impl ValueEnum for RunStatus {
     }
 }
 
-/// A `key=value` argument, such as `--param`. The value may contain `=`:
-/// only the first `=` splits.
-#[derive(Debug, Clone)]
-pub struct KVPair {
-    pub key: String,
-    pub value: String,
-}
-
 #[derive(Debug)]
 pub enum ParseKVPairError {
     MissingEquals,
@@ -83,6 +75,14 @@ impl std::fmt::Display for ParseKVPairError {
 }
 
 impl std::error::Error for ParseKVPairError {}
+
+/// A `key=value` argument, such as `--param`. The value may contain `=`:
+/// only the first `=` splits.
+#[derive(Debug, Clone)]
+pub struct KVPair {
+    pub key: String,
+    pub value: String,
+}
 
 impl std::str::FromStr for KVPair {
     type Err = ParseKVPairError;
@@ -1055,7 +1055,8 @@ pub enum RunsCommands {
     #[command(arg = json(JsonShape::Lines))]
     Usage(RunsUsageArgs),
 
-    /// Print the coverage of each instrumented location of a run
+    /// Show which instrumented code of a run it reached, as a tree of modules,
+    /// files, classes and functions
     #[command(arg = json(JsonShape::Lines))]
     Coverage(RunsCoverageArgs),
 
@@ -1085,6 +1086,22 @@ pub struct RunsCoverageArgs {
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
     pub module_ids: Vec<String>,
+
+    /// The deepest level of the tree: files, functions, or every location
+    #[arg(long, value_enum, default_value_t)]
+    pub rollup: CoverageRollup,
+}
+
+/// The deepest level of the `runs coverage` tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum CoverageRollup {
+    /// Modules and their files
+    #[default]
+    File,
+    /// Modules, files, classes and functions
+    Function,
+    /// Modules, files, classes, functions and every location
+    None,
 }
 
 #[derive(Args)]

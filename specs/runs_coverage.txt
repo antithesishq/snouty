@@ -1,10 +1,6 @@
 # snouty runs coverage
 #
-# Down to functions, runs coverage reads the run's coverage totals
-# (`GET /api/v0/runs/{run_id}/coverage`). With every location, or for a run
-# from before release 68.1, it reads the run's locations
-# (`GET /api/v0/runs/{run_id}/coverage/locations`), and the module list for
-# the module names.
+# runs coverage reads the run's coverage totals or its locations.
 
 # A small module with a reached location shows a tree.
 mock-runs-server
@@ -106,8 +102,7 @@ snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'
 
-# A run from before release 68.1 has no coverage totals, so the tree comes
-# from its locations.
+# A run without coverage totals shows the tree from its locations.
 snouty --verbose runs coverage 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6
 stdout -literal ' 60.0%  3/5     module d85d838a38496ad7233432355829abc7d2333c33  rusthello  native'
 stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
@@ -120,7 +115,7 @@ stderr 'the server reported an error mid-stream: mock stream failure'
 ! snouty --json runs coverage run-stream-error --rollup none
 stderr 'the server reported an error mid-stream: mock stream failure'
 
-# A run from before release 67.6 has no coverage.
+# A run without coverage says so.
 ! snouty runs coverage 0df9ac1f5155c14f88ea41f5ad503e07-61-1
 stderr 'has no coverage locations'
 stderr 'release 67\.6 or later'

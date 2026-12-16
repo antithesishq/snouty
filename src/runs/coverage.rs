@@ -341,8 +341,8 @@ struct Module {
     name: Option<String>,
     language: Option<String>,
     counts: Counts,
-    /// Whether no location of the module has a source position, as in a
-    /// binary built without debug info.
+    /// Whether the module has a catalog but no location has a source
+    /// position, as in a binary built without debug info.
     without_positions: bool,
     /// The file with no path first, then the files by path.
     files: Vec<File>,
@@ -352,9 +352,12 @@ impl Module {
     /// `locations` is not empty, and all of one module.
     fn from_locations(locations: Vec<Location>, labels: &HashMap<String, CoverageModule>) -> Self {
         let id = locations[0].module_id.clone();
-        let without_positions = locations
-            .iter()
-            .all(|location| location.begin_line.is_none());
+        let label = labels.get(&id);
+        // Without a catalog, no location has a position whatever the build.
+        let without_positions = label.is_none_or(|module| module.has_catalog)
+            && locations
+                .iter()
+                .all(|location| location.begin_line.is_none());
         let mut files: BTreeMap<Option<String>, Vec<Location>> = BTreeMap::new();
         for location in locations {
             files
@@ -366,7 +369,6 @@ impl Module {
             .into_iter()
             .map(|(path, locations)| File::from_locations(path, locations))
             .collect();
-        let label = labels.get(&id);
         Self {
             name: label.map(|module| module.name.clone()),
             language: label.and_then(|module| module.language.clone()),
@@ -1367,5 +1369,22 @@ mod tests {
             " 50.0%  1/2     module m  app\n \
              50.0%  1/2     ┗━━ main"
         );
+    }
+
+    #[test]
+    fn locations_without_positions_ask_for_debug_info_only_with_a_catalog() {
+        let label = |has_catalog: bool| {
+            let module: CoverageModule = serde_json::from_value(json!({
+                "module_id": "m", "name": "app", "has_catalog": has_catalog,
+                "num_locations": 1,
+            }))
+            .unwrap();
+            HashMap::from([("m".to_string(), module)])
+        };
+        let without_positions =
+            |labels| Module::from_locations(vec![bare("1", "f", true)], &labels).without_positions;
+        assert!(without_positions(label(true)));
+        assert!(without_positions(HashMap::new()));
+        assert!(!without_positions(label(false)));
     }
 }

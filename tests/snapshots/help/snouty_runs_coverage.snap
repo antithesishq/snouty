@@ -31,8 +31,8 @@ the text down to --rollup: the module's `module_id`, `module_name`, `language`,
 `reached` and `total`, then `files`, each with its `classes`, each with its
 `functions`. A class is its full name, or null for free functions. A function
 has the `first_reached` moment of its earliest location, and with `none` its
-`locations`, each with its fields and its vtime as a JSON number. The counts are
-exact.
+`locations`, each with its `address`, its position and its `first_reached`, with
+the vtime as a JSON number. The counts are exact.
 
 While the run is in progress, the output is the coverage up to now. The run must
 be ready or complete. If it is not, the command waits until it is ready, and

@@ -6,7 +6,7 @@
 //! JSON line, before the next module is read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::iter::Sum;
 use std::ops::Add;
 use std::pin::pin;
@@ -16,8 +16,9 @@ use color_eyre::eyre::{Report, Result};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
 use indexmap::IndexMap;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::OutputOptions;
 use crate::api::{
@@ -514,73 +515,110 @@ fn module_node(module: &Module, depth: &Depth) -> Node {
     node(module.counts(), label, children)
 }
 
-fn function_json(function: Function, rollup: CoverageRollup) -> Value {
-    let counts = function.counts();
-    let mut json = json!({
-        "function": function.name,
-        "reached": counts.reached,
-        "total": counts.total,
-    });
-    if let Some(first_reached) = function.first_reached() {
-        json["first_reached"] = json!(first_reached);
+/// A level of the tree, or a slice of them, as JSON down to the rollup.
+struct Json<'a, T: ?Sized>(&'a T, CoverageRollup);
+
+impl<T> Serialize for Json<'_, [T]>
+where
+    for<'a> Json<'a, T>: Serialize,
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|node| Json(node, self.1)))
     }
-    if rollup == CoverageRollup::None {
-        json["locations"] = function
-            .locations
-            .into_iter()
-            .map(|location| json!(location))
-            .collect();
-    }
-    json
 }
 
-fn class_json(class: Class, rollup: CoverageRollup) -> Value {
-    let counts = class.counts();
-    let functions: Value = class
-        .functions
-        .into_iter()
-        .map(|function| function_json(function, rollup))
-        .collect();
-    json!({
-        "class": class.name,
-        "reached": counts.reached,
-        "total": counts.total,
-        "functions": functions,
-    })
-}
-
-fn file_json(file: File, rollup: CoverageRollup) -> Value {
-    let counts = file.counts();
-    let mut json = json!({
-        "file": file.path,
-        "reached": counts.reached,
-        "total": counts.total,
-    });
-    if rollup != CoverageRollup::File {
-        json["classes"] = file
-            .classes
-            .into_iter()
-            .map(|class| class_json(class, rollup))
-            .collect();
+/// A location without the module, file, class and function, which its
+/// parents give.
+impl Serialize for Json<'_, Location> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let location = self.0;
+        let mut json = serializer.serialize_map(None)?;
+        json.serialize_entry("address", &location.address)?;
+        for (key, value) in [
+            ("begin_line", location.begin_line),
+            ("begin_column", location.begin_column),
+            ("end_line", location.end_line),
+            ("end_column", location.end_column),
+        ] {
+            if let Some(value) = value {
+                json.serialize_entry(key, &value)?;
+            }
+        }
+        if let Some(first_reached) = &location.first_reached {
+            json.serialize_entry("first_reached", first_reached)?;
+        }
+        json.end()
     }
-    json
 }
 
-fn module_json(module: Module, rollup: CoverageRollup) -> Value {
-    let counts = module.counts();
-    let files: Value = module
-        .files
-        .into_iter()
-        .map(|file| file_json(file, rollup))
-        .collect();
-    json!({
-        "module_id": module.id,
-        "module_name": module.name,
-        "language": module.language,
-        "reached": counts.reached,
-        "total": counts.total,
-        "files": files,
-    })
+impl Serialize for Json<'_, Function> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(function, rollup) = *self;
+        let counts = function.counts();
+        let mut json = serializer.serialize_map(None)?;
+        json.serialize_entry("function", &function.name)?;
+        json.serialize_entry("reached", &counts.reached)?;
+        json.serialize_entry("total", &counts.total)?;
+        if let Some(first_reached) = function.first_reached() {
+            json.serialize_entry("first_reached", first_reached)?;
+        }
+        if rollup == CoverageRollup::None {
+            json.serialize_entry("locations", &Json(function.locations.as_slice(), rollup))?;
+        }
+        json.end()
+    }
+}
+
+impl Serialize for Json<'_, Class> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(class, rollup) = *self;
+        let counts = class.counts();
+        let mut json = serializer.serialize_map(None)?;
+        json.serialize_entry("class", &class.name)?;
+        json.serialize_entry("reached", &counts.reached)?;
+        json.serialize_entry("total", &counts.total)?;
+        json.serialize_entry("functions", &Json(class.functions.as_slice(), rollup))?;
+        json.end()
+    }
+}
+
+impl Serialize for Json<'_, File> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(file, rollup) = *self;
+        let counts = file.counts();
+        let mut json = serializer.serialize_map(None)?;
+        json.serialize_entry("file", &file.path)?;
+        json.serialize_entry("reached", &counts.reached)?;
+        json.serialize_entry("total", &counts.total)?;
+        if rollup != CoverageRollup::File {
+            json.serialize_entry("classes", &Json(file.classes.as_slice(), rollup))?;
+        }
+        json.end()
+    }
+}
+
+impl Serialize for Json<'_, Module> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(module, rollup) = *self;
+        let counts = module.counts();
+        let mut json = serializer.serialize_map(None)?;
+        json.serialize_entry("module_id", &module.id)?;
+        json.serialize_entry("module_name", &module.name)?;
+        json.serialize_entry("language", &module.language)?;
+        json.serialize_entry("reached", &counts.reached)?;
+        json.serialize_entry("total", &counts.total)?;
+        json.serialize_entry("files", &Json(module.files.as_slice(), rollup))?;
+        json.end()
+    }
+}
+
+/// Write `module` to stdout as one line of JSON.
+fn write_module_json(module: &Module, rollup: CoverageRollup) -> std::io::Result<()> {
+    let mut out = BufWriter::new(crate::stdio::stdout().lock());
+    // `io::Error::from` keeps the stdout error, which marks a closed pipe.
+    serde_json::to_writer(&mut out, &Json(module, rollup)).map_err(std::io::Error::from)?;
+    writeln!(out)?;
+    out.flush()
 }
 
 /// The locations endpoint answers 404 for a while after the run is ready. A
@@ -702,7 +740,7 @@ pub(super) async fn cmd_runs_coverage(
     while let Some(locations) = next {
         let module = Module::new(locations, &labels);
         if json {
-            outln!("{}", module_json(module, rollup))?;
+            write_module_json(&module, rollup)?;
         } else {
             let depth = match rollup {
                 CoverageRollup::File => Depth::Files,
@@ -752,6 +790,7 @@ pub(super) async fn cmd_runs_coverage(
 mod tests {
     use super::*;
     use color_eyre::eyre::eyre;
+    use serde_json::json;
 
     fn location(json: Value) -> Location {
         parse_location(json).unwrap()
@@ -1034,7 +1073,7 @@ mod tests {
             vec![at("f", 9, true), at("f", 4, true), at("f", 6, false)],
             &HashMap::new(),
         );
-        let json = module_json(module, CoverageRollup::Function);
+        let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
         let function = &json["files"][0]["classes"][0]["functions"][0];
         assert_eq!(function["first_reached"]["run_seconds"], 4.0);
         assert_eq!(function["first_reached"]["moment"]["vtime"], 12.3456789);

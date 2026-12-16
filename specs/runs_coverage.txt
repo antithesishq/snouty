@@ -82,7 +82,8 @@ snouty --json runs coverage run-1 --rollup function
 stdout '"class":"rusthello::Spinner","reached":1,"total":2,"functions":\[\{"function":"spin","reached":1,"total":2,"first_reached":\{"moment":\{"input_hash":"-3625518438076122494","vtime":12\.851377005412903\},"run_seconds":31\.4\}\}\]'
 ! stdout '"locations"'
 snouty --json runs coverage run-1 --rollup none
-stdout '"locations":\[\{"address":"1",.*"module_id":"d85d838a38496ad7233432355829abc7d2333c33"\}'
+stdout '"locations":\[\{"address":"1","begin_line":13,"begin_column":5,"end_line":13,"end_column":5,"first_reached":\{"moment":\{"input_hash":"-3625518438076122494","vtime":12\.84610243188217\},"run_seconds":31\.4\}\}\]'
+stdout '\{"address":"3","begin_line":9,"begin_column":5,"end_line":9,"end_column":5\}'
 
 # A module without files or positions: its functions hang from the module,
 # identical rows print once with a count, a function with only empty rows

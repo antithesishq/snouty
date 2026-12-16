@@ -2,5 +2,5 @@
 # bump-rust.yml moves it to the newest stable release each week. The MSRV,
 # `rust-version` in Cargo.toml, can be older.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["clippy", "llvm-tools", "rustfmt"]

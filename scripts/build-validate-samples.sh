@@ -27,7 +27,11 @@ fi
 # `docker compose` plugin. snouty supports either, so build with whichever is
 # present. A v1 `docker-compose` (banner `docker-compose version 1.x`) is
 # rejected — only v2 prints the un-hyphenated `Docker Compose version v2.x`.
-compose_is_v2() { "$@" version 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -q 'docker compose'; }
+compose_is_v2() {
+  local banner
+  banner=$("$@" version 2>/dev/null) || return 1
+  grep -qi 'docker compose' <<<"$banner"
+}
 if compose_is_v2 docker-compose; then
   COMPOSE=(docker-compose)
 elif compose_is_v2 docker compose; then

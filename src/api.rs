@@ -48,9 +48,10 @@ pub(crate) use generated::types::Params as RunParams;
 pub use generated::types::{
     BuildLogLine, CoverageModule, CoverageModuleInstance, Event, EventProperty,
     ExecuteCommandRequestSourceRunId as SourceRunId,
-    ExecuteCommandRequestSourceSessionId as SourceSessionId, FaultTolerance, Moment,
-    NonEventProperty, PerformanceTier, Property, PropertyStatus, RegistryResponse, RunDetail,
-    RunDetailSubStatus, RunStatus, RunStreamNotificationType, RunSummary, UsageEntry,
+    ExecuteCommandRequestSourceSessionId as SourceSessionId, FaultTolerance, FirstReached,
+    LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property, PropertyStatus,
+    RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus, RunStreamNotificationType,
+    RunSummary, UsageEntry,
 };
 
 /// The outcome of a launch or debugging-launch request, and the `--json` output
@@ -67,17 +68,6 @@ pub use generated::types::{
 #[serde(rename_all = "camelCase")]
 pub struct LaunchResponse {
     pub run_id: Option<String>,
-}
-
-/// API and tenant release version, from `GET /api/version`.
-#[derive(Debug, Clone)]
-pub struct ApiVersion {
-    pub latest_api_version: String,
-    pub release_version: String,
-    /// `release_version`'s comparable form, parsed eagerly: the leading
-    /// `major.minor` pair of a string like `"60.1"`. `None` when the string
-    /// does not lead with integers.
-    pub release: Option<(u64, u64)>,
 }
 
 /// The first tenant release on which the events-search API honors its
@@ -127,6 +117,17 @@ const EXEC_HOST_CONTAINER: &str = "_ANTITHESIS_HOST";
 
 /// The launcher of a debugging session.
 pub(crate) const DEBUGGING_LAUNCHER: &str = "debugging";
+
+/// API and tenant release version, from `GET /api/version`.
+#[derive(Debug, Clone)]
+pub struct ApiVersion {
+    pub latest_api_version: String,
+    pub release_version: String,
+    /// `release_version`'s comparable form, parsed eagerly: the leading
+    /// `major.minor` pair of a string like `"60.1"`. `None` when the string
+    /// does not lead with integers.
+    pub release: Option<(u64, u64)>,
+}
 
 impl ApiVersion {
     /// Parses `release_version` eagerly, so no consumer ever parses it.
@@ -240,6 +241,11 @@ impl RunStatus {
     /// server reports `unknown`, or a status this build does not know.
     pub(crate) fn is_unclassified(&self) -> bool {
         matches!(self, RunStatus::Unknown | RunStatus::Other(_))
+    }
+    /// The status in words, like `in progress`. The generated `Display` is
+    /// the wire value, `in_progress`.
+    pub(crate) fn words(&self) -> String {
+        self.to_string().replace('_', " ")
     }
 }
 
@@ -811,14 +817,6 @@ fn run_not_found(run_id: &str, err: Report) -> Report {
     }
 }
 
-pub struct AntithesisApi {
-    client: generated::Client,
-    base_url: String,
-    cache: ApiCache,
-    /// The fix for a rejected credential, or `None` when its source is unknown.
-    rejected_next_step: Option<String>,
-}
-
 /// Stop a stream at the `limit` its request named. Release 61 ends the stream
 /// itself, but releases 58.11 through 60.1 ignore the field and send every
 /// match, so the cap is applied here as well. A request that names no limit
@@ -831,6 +829,14 @@ fn cap_stream(stream: JsonStream, limit: Option<NonZeroU64>) -> JsonStream {
             .boxed(),
         None => stream,
     }
+}
+
+pub struct AntithesisApi {
+    client: generated::Client,
+    base_url: String,
+    cache: ApiCache,
+    /// The fix for a rejected credential, or `None` when its source is unknown.
+    rejected_next_step: Option<String>,
 }
 
 impl AntithesisApi {

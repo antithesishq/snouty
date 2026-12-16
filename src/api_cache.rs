@@ -15,8 +15,9 @@
 //! The cache lives on disk in `$XDG_CACHE_HOME/snouty`, in a directory with
 //! mode 0700, because some responses, such as logs, can hold sensitive data.
 //! It survives reboots, so each commit trims it (see [`trim`]): it
-//! deletes expired entries and stale temp files, then the oldest entries
-//! until the total is at most [`MAX_TOTAL_SIZE`].
+//! deletes expired entries, content that no entry refers to, and stale temp
+//! files, then the oldest entries until the content totals at most
+//! [`MAX_TOTAL_SIZE`].
 //!
 //! The cache is infallible by construction: every cache error — unreadable
 //! entry, unwritable directory, corrupt index — degrades to a cache miss and
@@ -29,6 +30,7 @@
 //! why every key carries the generated-client hash: an entry written by one
 //! build may not match the next build's types.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +42,7 @@ use log::{debug, warn};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
@@ -68,6 +71,10 @@ const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
 /// cacheable response does not take this long to stream.
 const STALE_TEMP_AGE: Duration = Duration::from_hours(24);
 
+/// Content that no entry refers to and is older than this is not part of a
+/// write in progress, which indexes its content right after it writes it.
+const ORPHAN_AGE: Duration = Duration::from_mins(10);
+
 /// Env var that overrides the cache directory outright (used as-is, no
 /// `snouty/api-cache-v4` suffix). This exists for test harnesses, which need
 /// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
@@ -82,7 +89,16 @@ pub fn default_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     let dir = settings::cache_dir()?.join(CACHE_DIR_NAME);
-    if let Err(err) = settings::mkdir(&dir, true, 0o700) {
+    let created = settings::mkdir(&dir, true, 0o700).and_then(|()| {
+        // mkdir sets the mode only on a directory that it creates.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    });
+    if let Err(err) = created {
         warn!(
             "cannot create the API cache at {}, bypassing cache: {err}",
             dir.display()
@@ -189,53 +205,112 @@ impl Clock for SystemClock {
     }
 }
 
-/// Remove the entry under `key`, and its content.
-fn remove_entry(dir: &Path, key: &str) {
-    // remove_fully fails, and keeps the index entry, when the content is
-    // already gone: another key with the same content was removed first.
-    if cacache::RemoveOpts::new()
-        .remove_fully(true)
-        .remove_sync(dir, key)
-        .is_err()
-    {
-        let _ = cacache::remove_sync(dir, key);
-    }
+/// The index bucket that cacache 13 keeps for `key`.
+/// `cacache_layout_matches_the_paths_that_trim_derives` pins this layout.
+fn bucket_path(dir: &Path, key: &str) -> PathBuf {
+    let hash = format!("{:x}", Sha1::digest(key));
+    dir.join("index-v5")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash[4..])
+}
+
+/// The file in which cacache 13 keeps the content with `integrity`.
+/// `cacache_layout_matches_the_paths_that_trim_derives` pins this layout.
+fn content_path(dir: &Path, integrity: &cacache::Integrity) -> PathBuf {
+    let (algorithm, hash) = integrity.to_hex();
+    dir.join("content-v2")
+        .join(algorithm.to_string())
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(&hash[4..])
+}
+
+/// Files under `dir` older than `age`.
+fn files_older_than(dir: &Path, age: Duration) -> impl Iterator<Item = PathBuf> + use<> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(move |file| {
+            file.file_type().is_file()
+                && file
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|elapsed| elapsed > age)
+        })
+        .map(walkdir::DirEntry::into_path)
+}
+
+/// A content file, and the number of live entries that refer to it.
+struct Content {
+    size: u64,
+    refs: usize,
 }
 
 /// Delete the expired entries and the stale temp files under `dir`, then
-/// the oldest entries until the entries total at most `max_total_size`
-/// bytes. Errors are ignored: a file that another process removed first is
-/// gone either way.
+/// the oldest entries until their content totals at most `max_total_size`
+/// bytes. Entries with the same body share one content file, so a content
+/// file is deleted only when no entry that stays refers to it. Errors are
+/// ignored: a file that another process removed first is gone either way.
 fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
-    if let Ok(temps) = std::fs::read_dir(dir.join("tmp")) {
-        for temp in temps.flatten() {
-            let stale = temp
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > STALE_TEMP_AGE));
-            if stale {
-                let _ = std::fs::remove_file(temp.path());
-            }
-        }
+    for temp in files_older_than(&dir.join("tmp"), STALE_TEMP_AGE) {
+        let _ = std::fs::remove_file(temp);
     }
 
+    // The content of the entries that this trim removes.
+    let mut released = Vec::new();
     let mut live = Vec::new();
     for entry in cacache::list_sync(dir).flatten() {
         if clock.remaining(&entry).is_some() {
             live.push(entry);
         } else {
-            remove_entry(dir, &entry.key);
+            let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+            released.push(content_path(dir, &entry.integrity));
         }
     }
-    let mut total: u64 = live.iter().map(|entry| entry.size as u64).sum();
     live.sort_by_key(|entry| entry.time);
+
+    let mut contents: HashMap<PathBuf, Content> = HashMap::new();
+    for entry in &live {
+        let path = content_path(dir, &entry.integrity);
+        contents
+            .entry(path)
+            .or_insert_with_key(|path| Content {
+                size: std::fs::metadata(path).map_or(0, |metadata| metadata.len()),
+                refs: 0,
+            })
+            .refs += 1;
+    }
+    let mut total: u64 = contents.values().map(|content| content.size).sum();
     for entry in live {
         if total <= max_total_size {
             break;
         }
         debug!("API cache over its size limit, evicting the oldest entry");
-        remove_entry(dir, &entry.key);
-        total -= entry.size as u64;
+        let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+        let path = content_path(dir, &entry.integrity);
+        let content = contents
+            .get_mut(&path)
+            .expect("each live entry has a content");
+        content.refs -= 1;
+        if content.refs == 0 {
+            total -= content.size;
+            contents.remove(&path);
+            released.push(path);
+        }
+    }
+
+    // Content that no entry refers to is also left by an evicted broken
+    // entry, a replaced entry, or a process killed before it indexed its
+    // content. Only an old file is safe to delete: a new one can belong to
+    // a write in progress in another process.
+    let orphans = files_older_than(&dir.join("content-v2"), ORPHAN_AGE);
+    for path in released.into_iter().chain(orphans) {
+        if !contents.contains_key(&path) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -243,7 +318,8 @@ impl ApiCache {
     pub fn new(dir: Option<PathBuf>, max_file_size: u64, base_url: String, verbose: bool) -> Self {
         Self {
             dir,
-            max_file_size,
+            // An entry over the total would evict every entry, itself too.
+            max_file_size: max_file_size.min(MAX_TOTAL_SIZE),
             base_url,
             verbose,
             clock: Arc::new(SystemClock),
@@ -296,10 +372,11 @@ impl ApiCache {
     }
 
     /// Evict `key` so a broken or expired entry does not stay on disk.
+    /// Its content stays until [`trim`] finds that no entry refers to it.
     async fn evict(&self, key: &CacheKey) {
-        let Some(dir) = self.dir.clone() else { return };
-        let key = key.key.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_entry(&dir, &key)).await;
+        let Some(dir) = &self.dir else { return };
+        let bucket = bucket_path(dir, &key.key);
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(bucket)).await;
     }
 
     /// Commit the content that `writer` holds, `size` bytes, index it under
@@ -841,7 +918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_deletes_expired_content_and_stale_temp_files() {
+    async fn a_commit_deletes_expired_content_orphans_and_stale_temp_files() {
         let dir = TempDir::new().unwrap();
         let clock = TestClock::default();
         let cache = clock.cache(&dir);
@@ -865,6 +942,16 @@ mod tests {
             .set_modified(SystemTime::now() - 2 * STALE_TEMP_AGE)
             .unwrap();
         std::fs::File::create(&live).unwrap();
+        let orphan = async |body: &'static [u8]| {
+            let integrity = cacache::write_hash(dir.path(), body).await.unwrap();
+            content_path(dir.path(), &integrity)
+        };
+        let old_orphan = orphan(b"old").await;
+        std::fs::File::open(&old_orphan)
+            .unwrap()
+            .set_modified(SystemTime::now() - 2 * ORPHAN_AGE)
+            .unwrap();
+        let new_orphan = orphan(b"new").await;
 
         clock.advance(Duration::from_secs(60));
         store("run-2", HOUR).await;
@@ -872,6 +959,43 @@ mod tests {
         assert!(cacache::read_hash(dir.path(), &expired).await.is_err());
         assert!(!stale.exists());
         assert!(live.exists());
+        assert!(!old_orphan.exists());
+        assert!(new_orphan.exists());
+    }
+
+    #[tokio::test]
+    async fn cacache_layout_matches_the_paths_that_trim_derives() {
+        let dir = TempDir::new().unwrap();
+        let key = CacheKey::new("http://t", "get_run", &("run-1"));
+        let integrity = cacache::write(dir.path(), &key.key, b"{}").await.unwrap();
+        assert!(bucket_path(dir.path(), &key.key).is_file());
+        assert!(content_path(dir.path(), &integrity).is_file());
+    }
+
+    // Entries with the same body share one content file.
+    #[tokio::test]
+    async fn a_commit_keeps_content_that_a_live_entry_shares() {
+        let dir = TempDir::new().unwrap();
+        let clock = TestClock::default();
+        let cache = clock.cache(&dir);
+        let key = |run: &str| CacheKey::new("http://t", "get_run_logs", &(run));
+        let store = async |run: &str, policy| {
+            let tagged = Tagged::new(serde_json::json!([]), policy);
+            cache.store_value(&key(run), &tagged).await;
+        };
+
+        store("run-1", CachePolicy::Cacheable(Duration::from_secs(60))).await;
+        store("run-2", HOUR).await;
+        clock.advance(Duration::from_secs(60));
+        store("run-3", HOUR).await;
+        // run-3 shares the content too, so evict it to leave run-2 the only
+        // live entry that refers to it.
+        cache.evict(&key("run-3")).await;
+        let tagged = Tagged::new(serde_json::json!({"other": true}), HOUR);
+        cache.store_value(&key("run-4"), &tagged).await;
+
+        assert!(cache.lookup_value::<Value>(&key("run-1")).await.is_none());
+        assert!(cache.lookup_value::<Value>(&key("run-2")).await.is_some());
     }
 
     // Older builds wrote entries without an expiry.

@@ -26,7 +26,7 @@ fi
 # Resolve a Compose v2 command: the standalone `docker-compose` binary or the
 # `docker compose` plugin. snouty supports either, so build with whichever is
 # present. A v1 `docker-compose` (banner `docker-compose version 1.x`) is
-# rejected — only v2 prints the un-hyphenated `Docker Compose version v2.x`.
+# rejected — only v2 and later print the un-hyphenated `Docker Compose version`.
 compose_is_v2() {
   local banner
   banner=$("$@" version 2>/dev/null) || return 1

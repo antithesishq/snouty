@@ -205,10 +205,7 @@ mod tests {
             || value.chars().all(|c| c.is_ascii_uppercase() || c == '_')
             || value
                 .strip_prefix("GH_AW_MCP_SCRIPTS_ENV_")
-                .is_some_and(|rest| {
-                    rest.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                })
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
     }
 
     /// A word that contains [`MARKER`].

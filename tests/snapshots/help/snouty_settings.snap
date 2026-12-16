@@ -36,8 +36,9 @@ podman first. `update_channel` is stable, the default, or unstable.
 `api_cache_max_size` is the most disk space that the API response cache uses, a
 size such as "1 GiB", the default. When the cache is full, snouty deletes the
 oldest responses. `api_cache_max_file_size` is the largest response that snouty
-caches, a size such as "100 MiB", the default, and at most `api_cache_max_size`.
-snouty ignores a key that it does not know. For example:
+caches, at most `api_cache_max_size`, by default "100 MiB" or
+`api_cache_max_size` when that is smaller. snouty ignores a key that it does not
+know. For example:
 
   tenant = "acme"
   registry = "registry.example.com/acme/images"

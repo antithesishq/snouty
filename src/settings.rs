@@ -210,9 +210,7 @@ impl SettingsSources {
             size("api_cache_max_size", API_CACHE_MAX_SIZE_VAR_NAME)?,
             parse_byte_size,
         )?;
-        let max_size = api_cache_max_size
-            .as_ref()
-            .map_or(crate::api_cache::DEFAULT_MAX_SIZE, |size| *size.value());
+        let max_size = cache_max_size(api_cache_max_size.as_ref());
         Ok(Settings {
             // The tenant is a host name even when an explicit base_url means
             // that no request goes to the tenant's host.
@@ -329,21 +327,18 @@ impl Settings {
     }
 
     /// The largest API response body, in bytes, the response cache stores;
-    /// [`crate::api_cache::DEFAULT_MAX_FILE_SIZE`] when unset.
+    /// when unset, [`crate::api_cache::DEFAULT_MAX_FILE_SIZE`] or
+    /// [`Self::api_cache_max_size`], whichever is smaller.
     pub fn api_cache_max_file_size(&self) -> u64 {
-        self.api_cache_max_file_size
-            .as_ref()
-            .map_or(crate::api_cache::DEFAULT_MAX_FILE_SIZE, |size| {
-                *size.value()
-            })
+        self.api_cache_max_file_size.as_ref().map_or_else(
+            || crate::api_cache::DEFAULT_MAX_FILE_SIZE.min(self.api_cache_max_size()),
+            |size| *size.value(),
+        )
     }
 
-    /// The total size, in bytes, that the response cache keeps;
-    /// [`crate::api_cache::DEFAULT_MAX_SIZE`] when unset.
+    /// The total size, in bytes, that the response cache keeps.
     pub fn api_cache_max_size(&self) -> u64 {
-        self.api_cache_max_size
-            .as_ref()
-            .map_or(crate::api_cache::DEFAULT_MAX_SIZE, |size| *size.value())
+        cache_max_size(self.api_cache_max_size.as_ref())
     }
 
     /// The settings files that snouty read, most specific first.
@@ -680,6 +675,12 @@ fn parse_byte_size(value: &str) -> Result<u64, String> {
         .map_err(|err| format!("expected a size such as \"10 MB\": {err}"))
 }
 
+/// The value of the `api_cache_max_size` setting, or
+/// [`crate::api_cache::DEFAULT_MAX_SIZE`] when unset.
+fn cache_max_size(setting: Option<&Tagged<u64, SettingSource>>) -> u64 {
+    setting.map_or(crate::api_cache::DEFAULT_MAX_SIZE, |size| *size.value())
+}
+
 /// A size for `api_cache_max_file_size`: at most `max_size`, the cache's
 /// total size, because a larger entry would evict every entry, itself too.
 fn parse_cache_file_size(value: &str, max_size: u64) -> Result<u64, String> {
@@ -1004,6 +1005,7 @@ mod tests {
             size("api_cache_max_size = \"2 GiB\"\napi_cache_max_file_size = \"1025 MiB\"\n"),
             Ok(1025 * 1024 * 1024)
         );
+        assert_eq!(size("api_cache_max_size = 1000\n"), Ok(1000));
         assert_eq!(
             size("api_cache_max_size = \"1 MiB\"\napi_cache_max_file_size = \"2 MiB\"\n"),
             Err(

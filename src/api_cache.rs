@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -75,10 +75,26 @@ const STALE_TEMP_AGE: Duration = Duration::from_hours(24);
 /// it.
 const ORPHAN_AGE: Duration = Duration::from_mins(10);
 
+/// A process trims the cache again once it has committed this fraction of
+/// the cache's size limit since its last trim.
+const TRIM_FRACTION: u64 = 16;
+
 /// Env var that overrides the cache directory outright (used as-is, no
 /// `snouty/api-cache-v4` suffix). This exists for test harnesses, which need
 /// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
 const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
+
+/// Create `dir` and its parents, and set its mode to 0700.
+fn create_private_dir(dir: &Path) -> color_eyre::Result<()> {
+    settings::mkdir(dir, true, 0o700)?;
+    // mkdir sets the mode only on a directory that it creates.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
 
 /// The default cache directory: `$SNOUTY_API_CACHE_DIR` if set, else
 /// `snouty/api-cache-v4` under `XDG_CACHE_HOME` (see
@@ -89,16 +105,7 @@ pub fn default_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     let dir = settings::cache_dir()?.join(CACHE_DIR_NAME);
-    let created = settings::mkdir(&dir, true, 0o700).and_then(|()| {
-        // mkdir sets the mode only on a directory that it creates.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
-    });
-    if let Err(err) = created {
+    if let Err(err) = create_private_dir(&dir) {
         warn!(
             "cannot create the API cache at {}, bypassing cache: {err}",
             dir.display()
@@ -323,13 +330,16 @@ pub struct ApiCache {
     /// no-op.
     dir: Option<PathBuf>,
     max_file_size: u64,
+    max_size: u64,
+    /// The bytes that this process has committed since its last trim. It
+    /// starts at the trim threshold, so the first commit trims.
+    untrimmed: Arc<AtomicU64>,
     /// The tenant every key is bound to.
     base_url: String,
     /// Announce each hit on stderr (the `--verbose` request log has no
     /// request to show for a hit, so that line takes its place).
     verbose: bool,
     clock: Arc<dyn Clock>,
-    max_size: u64,
 }
 
 impl ApiCache {
@@ -343,10 +353,11 @@ impl ApiCache {
         Self {
             dir,
             max_file_size,
+            max_size,
+            untrimmed: Arc::new(AtomicU64::new(max_size / TRIM_FRACTION)),
             base_url,
             verbose,
             clock: Arc::new(SystemClock),
-            max_size,
         }
     }
 
@@ -362,7 +373,11 @@ impl ApiCache {
     /// The same cache, trimmed to `max_size`.
     #[cfg(test)]
     fn with_max_size(self, max_size: u64) -> Self {
-        Self { max_size, ..self }
+        Self {
+            max_size,
+            untrimmed: Arc::new(AtomicU64::new(max_size / TRIM_FRACTION)),
+            ..self
+        }
     }
 
     /// The admission verdict for a response's headers. A disabled cache
@@ -399,13 +414,21 @@ impl ApiCache {
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(bucket)).await;
     }
 
-    /// Commit the entry that `writer` holds, then trim the cache.
-    async fn commit(&self, key: &CacheKey, writer: cacache::Writer) {
-        let Some(dir) = self.dir.clone() else { return };
+    /// Commit the entry, `size` bytes, that `writer` holds in `dir`. Trim
+    /// the cache at the first commit of the process, then each time the
+    /// process has committed [`TRIM_FRACTION`] of `max_size` since: a
+    /// paginated listing commits each page.
+    async fn commit(&self, dir: &Path, key: &CacheKey, writer: cacache::Writer, size: u64) {
         if let Err(err) = writer.commit().await {
             warn!("API cache commit failed for {key}: {err}");
             return;
         }
+        let untrimmed = self.untrimmed.fetch_add(size, Ordering::Relaxed) + size;
+        if untrimmed < self.max_size / TRIM_FRACTION {
+            return;
+        }
+        self.untrimmed.store(0, Ordering::Relaxed);
+        let dir = dir.to_owned();
         let clock = Arc::clone(&self.clock);
         let max_size = self.max_size;
         let _ = tokio::task::spawn_blocking(move || trim(&dir, &*clock, max_size)).await;
@@ -498,7 +521,7 @@ impl ApiCache {
             Ok::<_, color_eyre::Report>(writer)
         };
         match written.await {
-            Ok(writer) => self.commit(key, writer).await,
+            Ok(writer) => self.commit(dir, key, writer, bytes.len() as u64).await,
             Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
         }
     }
@@ -537,9 +560,9 @@ impl ApiCache {
         key: CacheKey,
         tagged: Tagged<JsonStream, CachePolicy>,
     ) -> Tagged<JsonStream, CachePolicy> {
-        if self.dir.is_none() {
+        let Some(dir) = self.dir.clone() else {
             return tagged;
-        }
+        };
         let (lifetime, complete) = match tagged.tag() {
             CachePolicy::Cacheable(lifetime) => (*lifetime, None),
             CachePolicy::CacheableOnceComplete(complete) => {
@@ -550,6 +573,7 @@ impl ApiCache {
         let tag = tagged.tag().clone();
         let tee = Some(Tee {
             cache: self.clone(),
+            dir,
             key,
             lifetime,
             writer: None,
@@ -565,8 +589,10 @@ impl ApiCache {
                     // cached by the time the caller sees the end.
                     if let Some(Tee {
                         cache,
+                        dir,
                         key,
                         writer: Some(writer),
+                        written,
                         complete,
                         ..
                     }) = tee
@@ -574,7 +600,7 @@ impl ApiCache {
                         if complete.is_some_and(|complete| !complete.load(Ordering::Relaxed)) {
                             debug!("API cache entry for {key} is incomplete, not caching");
                         } else {
-                            cache.commit(&key, writer).await;
+                            cache.commit(&dir, &key, writer, written as u64).await;
                         }
                     }
                     return None;
@@ -602,6 +628,7 @@ impl ApiCache {
 /// error) abandons the entry uncommitted.
 struct Tee {
     cache: ApiCache,
+    dir: PathBuf,
     key: CacheKey,
     lifetime: Duration,
     writer: Option<cacache::Writer>,
@@ -623,13 +650,8 @@ impl Tee {
             return None;
         }
         if self.writer.is_none() {
-            let dir = self
-                .cache
-                .dir
-                .as_ref()
-                .expect("a tee exists only for an enabled cache");
             let opts = self.cache.write_opts(self.lifetime);
-            match opts.open(dir, &self.key.key).await {
+            match opts.open(&self.dir, &self.key.key).await {
                 Ok(writer) => self.writer = Some(writer),
                 Err(err) => {
                     warn!(
@@ -929,7 +951,8 @@ mod tests {
     async fn a_commit_deletes_expired_content_orphans_and_stale_temp_files() {
         let dir = TempDir::new().unwrap();
         let clock = TestClock::default();
-        let cache = clock.cache(&dir);
+        // Small enough that each commit trims.
+        let cache = clock.cache(&dir).with_max_size(32);
         let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
         let store = async |run: &str, policy| {
             let tagged = Tagged::new(serde_json::json!({ "run_id": run }), policy);
@@ -1004,6 +1027,33 @@ mod tests {
 
         assert!(cache.lookup_value::<Value>(&key("run-1")).await.is_none());
         assert!(cache.lookup_value::<Value>(&key("run-2")).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_process_trims_again_only_after_a_fraction_of_the_size_limit() {
+        let dir = TempDir::new().unwrap();
+        let cache = test_cache(&dir);
+        let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
+        let store = async |run: &str| {
+            let tagged = Tagged::new(serde_json::json!({ "run_id": run }), HOUR);
+            cache.store_value(&key(run), &tagged).await;
+        };
+        let stale = || {
+            let temp = dir.path().join("tmp").join("stale");
+            std::fs::create_dir_all(temp.parent().unwrap()).unwrap();
+            std::fs::File::create(&temp)
+                .unwrap()
+                .set_modified(SystemTime::now() - 2 * STALE_TEMP_AGE)
+                .unwrap();
+            temp
+        };
+
+        let first = stale();
+        store("run-1").await;
+        assert!(!first.exists());
+        let second = stale();
+        store("run-2").await;
+        assert!(second.exists());
     }
 
     // Older builds wrote entries without an expiry.

@@ -4,6 +4,13 @@
 //! The locations arrive as NDJSON, by module. Each module becomes a
 //! [`Module`] tree, then prints as text through [`tree::render`] or as one
 //! JSON line, before the next module is read.
+//!
+//! A location can lack a file, a class or a function. At each level, the
+//! locations with no name there form one group with a `None` name. The JSON
+//! gives that group a null name, and the text calls it `(no file)`,
+//! `(no class)` or `(no function)`. The text skips the file or class level
+//! when the unnamed group is the only one at that level, so that its children
+//! take its place.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Write};

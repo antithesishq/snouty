@@ -13,13 +13,9 @@ stderr '--target'
 ! snouty plugin install --target plugins --version not-a-version
 stderr 'invalid value .not-a-version.'
 
-# A version and a channel conflict.
-! snouty plugin install --target plugins --version 0.4.0 --channel unstable
-stderr 'cannot be used with'
-
-# --channel only accepts stable and unstable.
-! snouty plugin version --channel nightly
-stderr 'invalid value'
+# There is no channel: a pre-release is installed by its version.
+! snouty plugin version --channel unstable
+stderr 'unexpected argument'
 
 # A request goes to the GH_HOST API, and its failure is an error.
 ! snouty plugin version

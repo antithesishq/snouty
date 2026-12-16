@@ -526,11 +526,7 @@ pub enum SettingsCommands {
 pub enum PluginCommands {
     /// Print the latest version of the Antithesis plugin
     #[command(arg = json(JsonShape::Object))]
-    Version {
-        /// Update channel to use, overriding the `update_channel` setting
-        #[arg(long, value_enum)]
-        channel: Option<UpdateChannel>,
-    },
+    Version,
 
     /// Install or update the Antithesis plugin in a directory
     #[command(arg = json(JsonShape::Object))]
@@ -551,10 +547,6 @@ pub struct PluginInstallArgs {
     /// release of the plugin
     #[arg(long)]
     pub force: bool,
-
-    /// Update channel to use, overriding the `update_channel` setting
-    #[arg(long, value_enum, conflicts_with = "version")]
-    pub channel: Option<UpdateChannel>,
 }
 
 #[derive(Subcommand)]

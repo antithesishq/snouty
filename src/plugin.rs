@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use color_eyre::Section;
-use color_eyre::eyre::{OptionExt, Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use flate2::read::GzDecoder;
 use futures_util::TryStreamExt;
 use octocrab::Octocrab;
@@ -26,7 +26,6 @@ use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::error::user_error;
 use crate::github;
 use crate::render::OutputOptions;
-use crate::settings::{Settings, UpdateChannel};
 
 const OWNER: &str = "antithesishq";
 const REPO: &str = "antithesis-plugin";
@@ -41,35 +40,20 @@ const MANIFEST: &str = "plugin.json";
 
 const FORCE: &str = "re-run with --force to replace it anyway";
 
-/// A release with the version in its tag, `v<version>`.
-struct Versioned {
-    version: Version,
-    release: Release,
-}
-
-/// The newest release in `channel`: a release, or with
-/// [`UpdateChannel::Unstable`] a release candidate too.
-async fn latest_release(github: &Octocrab, channel: UpdateChannel) -> Result<Versioned> {
-    let page = github
-        .repos(OWNER, REPO)
-        .releases()
-        .list()
-        .per_page(100)
-        .send()
-        .await?;
-    page.items
-        .into_iter()
-        .filter(|release| !release.draft)
-        .filter_map(|release| {
-            let version = release.tag_name.strip_prefix('v')?.parse().ok()?;
-            Some(Versioned { version, release })
-        })
-        .filter(|found| match channel {
-            UpdateChannel::Stable => found.version.pre.is_empty(),
-            UpdateChannel::Unstable => true,
-        })
-        .max_by(|a, b| a.version.cmp(&b.version))
-        .ok_or_eyre("GitHub has no releases of the antithesis plugin")
+/// The release that GitHub marks as the latest, and its version.
+async fn latest_release(github: &Octocrab) -> Result<(Version, Release)> {
+    let release = github.repos(OWNER, REPO).releases().get_latest().await?;
+    let version = release
+        .tag_name
+        .strip_prefix('v')
+        .and_then(|version| version.parse().ok())
+        .ok_or_else(|| {
+            eyre!(
+                "the latest release has the tag {}, not v<version>",
+                release.tag_name
+            )
+        })?;
+    Ok((version, release))
 }
 
 /// The release of `version`. `None` when it has none.
@@ -218,37 +202,27 @@ pub struct Installed {
 }
 
 /// Install the plugin in `<target>/antithesis`.
-async fn install(
-    github: &Octocrab,
-    args: PluginInstallArgs,
-    channel: UpdateChannel,
-) -> Result<Installed> {
+async fn install(github: &Octocrab, args: PluginInstallArgs) -> Result<Installed> {
     let dest = args.target.join(DIR);
     let previous = if fs::symlink_metadata(&dest).is_ok() && !args.force {
         Some(verify_installed(github, &dest).await?)
     } else {
         None
     };
-    let named = args.version.is_some();
-    let Versioned { version, release } = match args.version {
+    let (version, release) = match args.version {
         Some(version) => {
             let release = release(github, &version).await?.ok_or_else(|| {
                 user_error(format!("antithesis plugin {version} has no release"))
                     .suggestion("run `snouty plugin version` for the latest version")
             })?;
-            Versioned { version, release }
+            (version, release)
         }
-        None => latest_release(github, channel).await?,
+        None => latest_release(github).await?,
     };
-    // Without a version, keep an installed plugin that is newer than the
-    // latest in the channel, such as a release candidate.
-    if let Some(previous) = previous
-        .as_ref()
-        .filter(|p| **p == version || (!named && **p > version))
-    {
+    if previous.as_ref() == Some(&version) {
         return Ok(Installed {
-            version: previous.to_string(),
-            previous_version: Some(previous.to_string()),
+            version: version.to_string(),
+            previous_version: Some(version.to_string()),
             path: dest,
         });
     }
@@ -295,14 +269,12 @@ async fn install(
 
 pub async fn cmd_plugin(
     command: PluginCommands,
-    settings: &Settings,
     OutputOptions { json, .. }: OutputOptions,
 ) -> Result<()> {
     let github = github::from_env()?;
     match command {
-        PluginCommands::Version { channel } => {
-            let channel = channel.unwrap_or(settings.update_channel());
-            let Versioned { version, .. } = latest_release(&github, channel).await?;
+        PluginCommands::Version => {
+            let (version, _) = latest_release(&github).await?;
             if json {
                 let version = serde_json::json!({ "version": version.to_string() });
                 println!("{}", serde_json::to_string_pretty(&version)?);
@@ -311,8 +283,7 @@ pub async fn cmd_plugin(
             }
         }
         PluginCommands::Install(args) => {
-            let channel = args.channel.unwrap_or(settings.update_channel());
-            let installed = install(&github, args, channel).await?;
+            let installed = install(&github, args).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&installed)?);
                 return Ok(());
@@ -382,13 +353,14 @@ mod tests {
     }
 
     /// A mock GitHub with a release of each version, built from a release
-    /// that GitHub returned (`tests/fixtures/github/release.json`).
+    /// that GitHub returned (`tests/fixtures/github/release.json`). It marks
+    /// the last release as the latest.
     async fn github_with(releases: Vec<(&str, Vec<u8>, String)>) -> (MockServer, Octocrab) {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/github/release.json")).unwrap();
         let server = MockServer::start().await;
         let base = format!("/repos/{OWNER}/{REPO}/releases");
-        let mut list = Vec::new();
+        let mut latest = None;
         for (n, (version, tarball, sums)) in releases.into_iter().enumerate() {
             let mut release = fixture.clone();
             release["tag_name"] = format!("v{version}").into();
@@ -411,17 +383,17 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(&release))
                 .mount(&server)
                 .await;
-            list.push(release);
+            latest = Some(release);
         }
-        Mock::given(path(&base))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&list))
+        Mock::given(path(format!("{base}/latest")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&latest))
             .mount(&server)
             .await;
         let github = github::client(&server.uri(), None, None).unwrap();
         (server, github)
     }
 
-    /// Install `version`, or the latest stable release, in `target`.
+    /// Install `version`, or the latest release, in `target`.
     async fn install_at(
         github: &Octocrab,
         target: &Path,
@@ -432,37 +404,18 @@ mod tests {
             target: target.to_path_buf(),
             version: version.map(|v| v.parse().unwrap()),
             force,
-            channel: None,
         };
-        install(github, args, UpdateChannel::Stable).await
+        install(github, args).await
     }
 
     #[tokio::test]
-    async fn latest_follows_the_channel() {
-        let releases = [
-            release_of("0.4.0"),
-            release_of("0.5.0-rc.1"),
+    async fn installs_a_version_and_updates_to_the_latest() {
+        let releases = vec![
             release_of("0.3.0"),
-        ];
-        let (_server, github) = github_with(releases.into()).await;
-        let stable = latest_release(&github, UpdateChannel::Stable)
-            .await
-            .unwrap();
-        assert_eq!(stable.version.to_string(), "0.4.0");
-        let unstable = latest_release(&github, UpdateChannel::Unstable)
-            .await
-            .unwrap();
-        assert_eq!(unstable.version.to_string(), "0.5.0-rc.1");
-    }
-
-    #[tokio::test]
-    async fn installs_updates_and_keeps_a_newer_release_candidate() {
-        let releases = [
-            release_of("0.4.0"),
             release_of("0.5.0-rc.1"),
-            release_of("0.3.0"),
+            release_of("0.4.0"),
         ];
-        let (_server, github) = github_with(releases.into()).await;
+        let (_server, github) = github_with(releases).await;
         let target = tempfile::tempdir().unwrap();
         let skill = target.path().join(DIR).join(SKILL);
         let install = |version, force| install_at(&github, target.path(), version, force);
@@ -471,12 +424,15 @@ mod tests {
         assert_eq!(fs::read(&skill).unwrap(), b"# 0.3.0\n");
         let updated = install(None, false).await.unwrap();
         assert_eq!(updated.previous_version.as_deref(), Some("0.3.0"));
+        assert_eq!(updated.version, "0.4.0");
         assert_eq!(fs::read(&skill).unwrap(), b"# 0.4.0\n");
+        let again = install(None, false).await.unwrap();
+        assert_eq!(again.previous_version.as_deref(), Some("0.4.0"));
 
         install(Some("0.5.0-rc.1"), false).await.unwrap();
-        let kept = install(None, false).await.unwrap();
-        assert_eq!(kept.version, "0.5.0-rc.1");
         assert_eq!(fs::read(&skill).unwrap(), b"# 0.5.0-rc.1\n");
+        install(None, false).await.unwrap();
+        assert_eq!(fs::read(&skill).unwrap(), b"# 0.4.0\n");
         // Only the plugin is left in the target: no staging or old directory.
         assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
     }

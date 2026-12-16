@@ -2069,23 +2069,24 @@ fn explain_exec_error(
         return err;
     };
     let run_id = &run.run_id;
+    let debug_suggestion = || {
+        format!(
+            "start a debugging session at this moment with:\n{}",
+            indent_lines(debug_command, "  ")
+        )
+    };
     if run.status.is_terminal() && status == 400 {
         return user_error(format!(
             "run {run_id} is {}, and `runs exec` needs a run that is in progress",
             run.status
         ))
-        .suggestion(format!(
-            "start a debugging session at this moment with:\n{}",
-            indent_lines(debug_command, "  ")
-        ));
+        .suggestion(debug_suggestion());
     }
     let message = api_error_message(&err).unwrap_or_default();
     let rejection = match status {
         404 => ExecRejection::MissingSource,
         400 if message.contains("Source run '") => ExecRejection::MissingSource,
-        400 if message.contains("performance tier does not match") => {
-            ExecRejection::TierMismatch
-        }
+        400 if message.contains("performance tier does not match") => ExecRejection::TierMismatch,
         400 if MOMENT_NOT_WARM
             .iter()
             .any(|marker| message.contains(marker)) =>
@@ -2116,10 +2117,7 @@ fn explain_exec_error(
         (ExecRejection::TierMismatch, Some(source)) => user_error(format!(
             "{source} is on a different performance tier than run {run_id}"
         ))
-        .suggestion(format!(
-            "start a debugging session at this moment with:\n{}",
-            indent_lines(debug_command, "  ")
-        )),
+        .suggestion(debug_suggestion()),
         // Any other 400: the server's text is the only detail, so the error
         // keeps it.
         (ExecRejection::BadRewarm, Some(source)) => err.suggestion(format!(
@@ -5404,7 +5402,9 @@ mod tests {
             );
             let debug = format!("{err:?}");
             assert!(
-                debug.contains("start a debugging session at this moment with:\n  snouty debug --run-id src-1"),
+                debug.contains(
+                    "start a debugging session at this moment with:\n  snouty debug --run-id src-1"
+                ),
                 "{debug}"
             );
         }

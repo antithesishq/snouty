@@ -1539,14 +1539,12 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
     if status != 200 {
         return (status, body);
     }
-    let kinds: Vec<String> = query
-        .map(|query| {
-            form_urlencoded::parse(query.as_bytes())
-                .filter(|(key, _)| key == "kind")
-                .map(|(_, value)| value.into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let kinds: Vec<String> = query.map_or_default(|query| {
+        form_urlencoded::parse(query.as_bytes())
+            .filter(|(key, _)| key == "kind")
+            .map(|(_, value)| value.into_owned())
+            .collect()
+    });
     let lines: Vec<serde_json::Value> = body
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

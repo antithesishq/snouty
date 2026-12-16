@@ -390,9 +390,10 @@ fn drop_property_description(spec: &mut serde_json::Value) {
     );
 }
 
-/// Keep the `attrs.*`, `run.*` and `vcs.*` run parameters in the `extra` map
-/// of the generated `Params`. snouty reads them by key from that map, and
-/// `attrs.<NAME>` names a pattern, not a key.
+/// Keep the `attrs.*`, `run.*`, `vcs.*` and `antithesis.integrations.*` run
+/// parameters in the `extra` map of the generated `Params`. snouty reads them
+/// by key from that map, and `attrs.<NAME>` and
+/// `antithesis.integrations.<TYPE>.token` name patterns, not keys.
 fn untype_prefixed_params(spec: &mut serde_json::Value) {
     let properties = spec
         .pointer_mut("/components/schemas/Params/properties")
@@ -402,7 +403,7 @@ fn untype_prefixed_params(spec: &mut serde_json::Value) {
         );
     let before = properties.len();
     properties.retain(|key, _| {
-        !["attrs.", "run.", "vcs."]
+        !["attrs.", "run.", "vcs.", "antithesis.integrations."]
             .iter()
             .any(|p| key.starts_with(p))
     });

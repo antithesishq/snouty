@@ -122,11 +122,6 @@ fn short_class(class: &str) -> &str {
     class.rsplit('.').next().unwrap_or(class)
 }
 
-/// The API's class of a location, or `None` for none or an empty one.
-fn class_name(location: &Location) -> Option<String> {
-    location.class.clone().filter(|class| !class.is_empty())
-}
-
 /// The full name of the class of a function, from the API's `class` or else
 /// from a demangled function name, and the function's name in it.
 fn split_class(class: Option<String>, function: String) -> (Option<String>, String) {
@@ -246,7 +241,10 @@ impl File {
             BTreeMap::new();
         for location in locations {
             functions
-                .entry((class_name(&location), location.function.clone()))
+                .entry((
+                    location.class.clone().filter(|class| !class.is_empty()),
+                    location.function.clone(),
+                ))
                 .or_default()
                 .push(location);
         }
@@ -842,10 +840,13 @@ mod tests {
         if let Some(class) = class {
             json["class"] = json!(class);
         }
-        let location = location(json);
-        let (name, function) = split_class(class_name(&location), location.function.unwrap());
-        let name = name.map(|full| (full.clone(), short_class(&full).to_string()));
-        (name, function)
+        let module = Module::new(vec![location(json)], &HashMap::new());
+        let class = &module.files[0].classes[0];
+        let name = class
+            .name
+            .clone()
+            .map(|full| (full.clone(), short_class(&full).to_string()));
+        (name, class.functions[0].name.clone().unwrap())
     }
 
     fn named(full: &str, short: &str, function: &str) -> (Option<(String, String)>, String) {

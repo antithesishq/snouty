@@ -61,9 +61,9 @@ Options:
           a bare number is not permitted
 
       --max-compute-hours <MAX_COMPUTE_HOURS>
-          Compute hours that the session may use, in place of --duration. The
-          session usually runs on 48 cores, so 48 compute hours is about one
-          hour. The server raises a value below 16 to 16
+          Compute hours that the session may use, which sizes it in place of its
+          duration. Most sessions run on 48 cores, so 48 compute hours is about
+          one hour. The server raises a value below 16 to 16
 
       --title <TITLE>
           Debugging session title, shown as the test name in the run list

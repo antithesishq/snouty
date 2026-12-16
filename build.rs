@@ -401,18 +401,16 @@ fn untype_prefixed_params(spec: &mut serde_json::Value) {
         .expect(
             "openapi spec has no Params.properties; update `untype_prefixed_params` in build.rs",
         );
-    let before = properties.len();
-    properties.retain(|key, _| {
-        !["attrs.", "run.", "vcs.", "antithesis.integrations."]
-            .iter()
-            .any(|p| key.starts_with(p))
-    });
-    assert_ne!(
-        properties.len(),
-        before,
-        "openapi spec types no attrs.*, run.* or vcs.* parameter; \
-         delete `untype_prefixed_params` in build.rs"
-    );
+    for prefix in ["attrs.", "run.", "vcs.", "antithesis.integrations."] {
+        let before = properties.len();
+        properties.retain(|key, _| !key.starts_with(prefix));
+        assert_ne!(
+            properties.len(),
+            before,
+            "openapi spec types no {prefix}* parameter; \
+             remove it from `untype_prefixed_params` in build.rs"
+        );
+    }
 }
 
 /// Drop `statusCode` from the launch success responses. The HTTP status is the

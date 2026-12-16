@@ -2068,18 +2068,15 @@ fn explain_exec_error(
         return err;
     };
     let run_id = &run.run_id;
-    let debug_suggestion = || {
-        format!(
-            "start a debugging session at this moment with:\n{}",
-            indent_lines(debug_command, "  ")
-        )
-    };
     if run.status.is_terminal() && status == 400 {
         return user_error(format!(
             "run {run_id} is {}, and `runs exec` needs a run that is in progress",
             run.status
         ))
-        .suggestion(debug_suggestion());
+        .suggestion(format!(
+            "start a debugging session at this moment with:\n{}",
+            indent_lines(debug_command, "  ")
+        ));
     }
     let message = api_error_message(&err).unwrap_or_default();
     let rejection = match status {
@@ -2116,7 +2113,10 @@ fn explain_exec_error(
         (ExecRejection::TierMismatch, Some(source)) => user_error(format!(
             "moment {input_hash} from {source} is on a different performance tier than run {run_id}"
         ))
-        .suggestion(debug_suggestion()),
+        .suggestion(format!(
+            "start a debugging session at this moment with:\n{}",
+            indent_lines(debug_command, "  ")
+        )),
         // Any other 400: the server's text is the only detail, so the error
         // keeps it.
         (ExecRejection::BadRewarm, Some(source)) => err.suggestion(format!(

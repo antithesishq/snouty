@@ -2029,6 +2029,7 @@ const MOMENT_NOT_WARM: [&str; 3] = [
 enum ExecRejection {
     MissingSource,
     ColdMoment,
+    TierMismatch,
     /// A rewarm did not finish, or the source is not the moment's run.
     BadRewarm,
 }
@@ -2049,6 +2050,11 @@ enum ExecRejection {
 ///   does not exist.
 /// - A 400 that `MOMENT_NOT_WARM` matches: the moment is cold and there is
 ///   no source.
+/// - 400 `Bad request: The performance tier does not match between the
+///   current run and the moment that we are attempting to re-materialize. …`
+///   (release 69.0): the source run is on another tier. A debugging session
+///   is on the tier of the run it was launched from, whatever its own
+///   `antithesis.performance_tier` parameter says.
 /// - Any other 400 (release 64.0): a rewarm did not finish, or the source is
 ///   not the moment's run.
 fn explain_exec_error(
@@ -2076,6 +2082,7 @@ fn explain_exec_error(
     let rejection = match status {
         404 => ExecRejection::MissingSource,
         400 if message.contains("Source run '") => ExecRejection::MissingSource,
+        400 if message.contains("performance tier does not match") => ExecRejection::TierMismatch,
         400 if MOMENT_NOT_WARM
             .iter()
             .any(|marker| message.contains(marker)) =>
@@ -2102,6 +2109,13 @@ fn explain_exec_error(
         .suggestion(format!(
             "check that {} names the run the moment comes from",
             rewarm_flag(source)
+        )),
+        (ExecRejection::TierMismatch, Some(source)) => user_error(format!(
+            "moment {input_hash} from {source} is on a different performance tier than run {run_id}"
+        ))
+        .suggestion(format!(
+            "start a debugging session at this moment with:\n{}",
+            indent_lines(debug_command, "  ")
         )),
         // Any other 400: the server's text is the only detail, so the error
         // keeps it.
@@ -5360,6 +5374,33 @@ mod tests {
             let debug = format!("{err:?}");
             assert!(
                 debug.contains("check that --source-run-id names the run the moment comes from"),
+                "{debug}"
+            );
+        }
+
+        #[test]
+        fn a_source_on_another_tier_suggests_a_debugging_session() {
+            let source = RewarmSource::Run("src-1".parse().unwrap());
+            let err = explain_exec_error(
+                &run_in_progress(),
+                "-123",
+                "snouty debug --run-id src-1",
+                Some(&source),
+                api_error(
+                    400,
+                    "Bad request: The performance tier does not match between the current \
+                     run and the moment that we are attempting to re-materialize.",
+                ),
+            );
+            assert_eq!(
+                err.to_string(),
+                "moment -123 from run src-1 is on a different performance tier than run run-1"
+            );
+            let debug = format!("{err:?}");
+            assert!(
+                debug.contains(
+                    "start a debugging session at this moment with:\n  snouty debug --run-id src-1"
+                ),
                 "{debug}"
             );
         }

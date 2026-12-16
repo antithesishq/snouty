@@ -276,7 +276,15 @@ async fn do_cmd_login(
         verbose,
     )
     .await?;
-    let suggestion = "run `snouty login --registry <registry>`";
+    let suggestion = match method {
+        LoginMethod::OAuth => format!(
+            "run `{} --registry <registry>`",
+            tenant_url.oauth_login_command()
+        ),
+        LoginMethod::Menu | LoginMethod::Ambient => {
+            "run `snouty login --registry <registry>`".to_owned()
+        }
+    };
     let saved_registry = registry_of_tenant(current_settings, &tenant_to_use);
     let (registry_to_use, custom) = match (registry_flag, reported) {
         // --registry takes the place of the registry that the tenant reports.
@@ -285,7 +293,7 @@ async fn do_cmd_login(
             let reported = reported
                 .registry_url
                 .parse::<Registry>()
-                .map_err(|err| user_error(err.to_string()).suggestion(suggestion))?;
+                .map_err(|err| user_error(err.to_string()).suggestion(suggestion.clone()))?;
             let custom = registry_of_tenant(&saved, &tenant_to_use)
                 .filter(|registry| **registry != reported)
                 .cloned();
@@ -450,6 +458,16 @@ impl<'a> TenantUrl<'a> {
         }
     }
 
+    /// The `snouty login --oauth` command that signs in at this URL again.
+    fn oauth_login_command(&self) -> String {
+        let mut args = vec!["snouty", "login", "--tenant", &**self.tenant];
+        if matches!(self.source, TenantUrlSource::Flag) {
+            args.extend(["--base-url", &self.url]);
+        }
+        args.push("--oauth");
+        shlex::try_join(args).expect("a tenant and a URL hold no NUL")
+    }
+
     /// `err` as the error of a URL that login cannot reach, or `None` for any
     /// other error. A URL that does not parse or a connect error, which
     /// includes a connect timeout, most often means a misspelled tenant or
@@ -499,7 +517,7 @@ async fn fetch_registry(
             "run `snouty login` again, and enter an API key or sign in with single sign-on"
                 .to_owned()
         }
-        LoginMethod::OAuth => format!("run `snouty login --tenant {tenant} --oauth` again"),
+        LoginMethod::OAuth => format!("run `{}` again", tenant_url.oauth_login_command()),
         LoginMethod::Ambient if in_github_actions() => no_credentials_suggestion(true).to_owned(),
         LoginMethod::Ambient => {
             "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal".to_owned()
@@ -671,6 +689,10 @@ enum LoginMethod {
     Ambient,
 }
 
+/// The next step when a tenant offers no single sign-on to the CLI.
+const NO_SSO_NEXT_STEP: &str =
+    "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key";
+
 /// Signs in with single sign-on at `tenant_url`, without a prompt.
 async fn sign_in_with_oauth(
     client: &HttpClient,
@@ -678,7 +700,10 @@ async fn sign_in_with_oauth(
 ) -> Result<PersistableCredentials> {
     let config = fetch_cli_config(client, &tenant_url.url, OAUTH_HTTP_TIMEOUT)
         .await
-        .map_err(|err| tenant_url.unreachable(&err).unwrap_or(err))?;
+        .map_err(|err| match tenant_url.unreachable(&err) {
+            Some(unreachable) => unreachable,
+            None => err.suggestion(NO_SSO_NEXT_STEP),
+        })?;
     complete_oauth_login(client, &tenant_url.url, &config).await
 }
 
@@ -937,9 +962,7 @@ async fn bind_callback_listener(config: &CliOAuthConfig) -> Result<CallbackListe
         CliOAuthConfig::Disabled => Err(user_error(
             "this tenant has not enabled OAuth login for the CLI",
         )
-        .suggestion(
-            "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key",
-        )),
+        .suggestion(NO_SSO_NEXT_STEP)),
         CliOAuthConfig::Ephemeral => {
             // Let the OS assign the port on IPv4, then mirror it onto IPv6.
             let v4 = TcpListener::bind(("127.0.0.1", 0))

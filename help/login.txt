@@ -1,6 +1,6 @@
 Sign in and store your snouty configuration
 
-Sign in to your tenant, then save the tenant and its container registry in the global snouty settings file and store your credential. Login checks the credential with the tenant, and saves nothing when the tenant rejects it. Information not provided via args is asked for at the terminal. Without a terminal, login checks the credential that other commands use, such as ANTITHESIS_API_KEY, and stores no credential.
+Sign in to your tenant, then save the tenant and its container registry in the global snouty settings file and store your credential. Login checks the credential with the tenant, and saves nothing when the tenant rejects it. Information not provided via args is asked for at the terminal. Without a terminal and without {{ t("--oauth")? }}, login checks the credential that other commands use, such as ANTITHESIS_API_KEY, and stores no credential.
 
 Use {{ t("--oauth")? }} to sign in with single sign-on without the credential menu. Login prints a sign-in URL, tries to open it in your browser, and waits until you sign in. It replaces a stored credential without a question. {{ t("--oauth")? }} also works without a terminal, so an agent can run login while you sign in at the computer.
 

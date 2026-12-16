@@ -134,6 +134,12 @@ mock-server 403 '{"message":"Forbidden"}'
 stderr 'has not enabled OAuth login'
 stderr -literal 'set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key'
 ! exists oauth_disabled/.config/snouty/settings.toml
+# So does a tenant whose single sign-on configuration login cannot read.
+isolate-home oauth_unreadable
+mock-server 404 '{"message":"Not Found"}'
+! snouty login --tenant spec-tenant --oauth
+stderr -literal 'set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key'
+! exists oauth_unreadable/.config/snouty/settings.toml
 
 # Without a TTY, login keeps a saved custom registry over the tenant's
 # registry, and names the command that saves the tenant's registry.

@@ -23,9 +23,9 @@ struct Finished {
     stderr: String,
 }
 
-/// Runs `snouty login --tenant oauth-tenant --oauth` without a terminal,
-/// under `home`, and completes the sign-in at `tenant`.
-fn login_with_oauth_flag(
+/// Runs `snouty login --tenant oauth-tenant --oauth --base-url <tenant>`
+/// without a terminal, under `home`, and completes the sign-in at `tenant`.
+fn run_without_a_terminal(
     rt: &tokio::runtime::Runtime,
     tenant: &MockServer,
     home: &Path,
@@ -33,12 +33,12 @@ fn login_with_oauth_flag(
     let no_opener = tempfile::TempDir::new().expect("an empty PATH directory");
     let stderr_file = home.join("stderr.txt");
     let mut child = Command::new(env!("CARGO_BIN_EXE_snouty"))
-        .args(["login", "--tenant", "oauth-tenant", "--oauth"])
+        .args(["login", "--tenant", "oauth-tenant", "--oauth", "--base-url"])
+        .arg(tenant.uri())
         .env_clear()
         .envs(support::ca_env())
         .env("HOME", home)
         .env("PATH", no_opener.path())
-        .env("ANTITHESIS_BASE_URL", tenant.uri())
         .env("SNOUTY_DISABLE_KEYCHAIN_CREDENTIAL_STORAGE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -98,7 +98,7 @@ fn the_oauth_flag_signs_in_without_a_terminal() {
         status,
         stdout,
         stderr,
-    } = login_with_oauth_flag(&rt, &tenant, home.path());
+    } = run_without_a_terminal(&rt, &tenant, home.path());
 
     assert!(status.success(), "login failed:\n{stdout}\n{stderr}");
     let credentials =
@@ -111,7 +111,7 @@ fn the_oauth_flag_signs_in_without_a_terminal() {
 }
 
 /// When the tenant rejects the new token, login keeps the stored credential
-/// and suggests `--oauth` again.
+/// and suggests `--oauth` again, at the same --base-url.
 #[test]
 fn the_oauth_flag_suggests_itself_when_the_tenant_rejects_the_token() {
     let rt = runtime();
@@ -125,11 +125,14 @@ fn the_oauth_flag_suggests_itself_when_the_tenant_rejects_the_token() {
     );
     let home = home_with_api_key();
 
-    let Finished { status, stderr, .. } = login_with_oauth_flag(&rt, &tenant, home.path());
+    let Finished { status, stderr, .. } = run_without_a_terminal(&rt, &tenant, home.path());
 
     assert!(!status.success(), "{stderr}");
     assert!(
-        stderr.contains("run `snouty login --tenant oauth-tenant --oauth` again"),
+        stderr.contains(&format!(
+            "run `snouty login --tenant oauth-tenant --base-url {} --oauth` again",
+            tenant.uri()
+        )),
         "{stderr}"
     );
     assert_eq!(

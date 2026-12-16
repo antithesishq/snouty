@@ -34,6 +34,7 @@ pub const ANTITHESIS_HTTPS_PROXY_VAR_NAME: &str = "ANTITHESIS_HTTPS_PROXY";
 pub const CONTAINER_ENGINE_VAR_NAME: &str = "SNOUTY_CONTAINER_ENGINE";
 pub const UPDATE_CHANNEL_VAR_NAME: &str = "SNOUTY_UPDATE_CHANNEL";
 pub const API_CACHE_MAX_FILE_SIZE_VAR_NAME: &str = "SNOUTY_API_CACHE_MAX_FILE_SIZE";
+pub const API_CACHE_MAX_SIZE_VAR_NAME: &str = "SNOUTY_API_CACHE_MAX_SIZE";
 const GLOBAL_SETTINGS_FILENAME: &str = "settings.toml";
 const REGISTRY_KEY: &str = "registry";
 /// An alias for [`REGISTRY_KEY`].
@@ -103,6 +104,7 @@ pub struct Settings {
     container_engine: Option<Tagged<ContainerEngine, SettingSource>>,
     update_channel: Option<Tagged<UpdateChannel, SettingSource>>,
     api_cache_max_file_size: Option<Tagged<u64, SettingSource>>,
+    api_cache_max_size: Option<Tagged<u64, SettingSource>>,
     files: Vec<KnownPath>,
 }
 
@@ -201,6 +203,16 @@ impl SettingsSources {
         let text = |key: &str, env_var: &'static str| {
             resolve_value_with(string_value, &[key], &[env_var], self)
         };
+        let size = |key: &str, env_var: &'static str| {
+            resolve_value_with(integer_value, &[key], &[env_var], self)
+        };
+        let api_cache_max_size = parse_setting(
+            size("api_cache_max_size", API_CACHE_MAX_SIZE_VAR_NAME)?,
+            parse_byte_size,
+        )?;
+        let max_size = api_cache_max_size
+            .as_ref()
+            .map_or(crate::api_cache::DEFAULT_MAX_SIZE, |size| *size.value());
         Ok(Settings {
             // The tenant is a host name even when an explicit base_url means
             // that no request goes to the tenant's host.
@@ -231,14 +243,10 @@ impl SettingsSources {
                 str::parse,
             )?,
             api_cache_max_file_size: parse_setting(
-                resolve_value_with(
-                    integer_value,
-                    &["api_cache_max_file_size"],
-                    &[API_CACHE_MAX_FILE_SIZE_VAR_NAME],
-                    self,
-                )?,
-                parse_cache_file_size,
+                size("api_cache_max_file_size", API_CACHE_MAX_FILE_SIZE_VAR_NAME)?,
+                |value| parse_cache_file_size(value, max_size),
             )?,
+            api_cache_max_size,
             files: self.files().map(|file| file.path.clone()).collect(),
         })
     }
@@ -328,6 +336,14 @@ impl Settings {
             .map_or(crate::api_cache::DEFAULT_MAX_FILE_SIZE, |size| {
                 *size.value()
             })
+    }
+
+    /// The total size, in bytes, that the response cache keeps;
+    /// [`crate::api_cache::DEFAULT_MAX_SIZE`] when unset.
+    pub fn api_cache_max_size(&self) -> u64 {
+        self.api_cache_max_size
+            .as_ref()
+            .map_or(crate::api_cache::DEFAULT_MAX_SIZE, |size| *size.value())
     }
 
     /// The settings files that snouty read, most specific first.
@@ -664,15 +680,14 @@ fn parse_byte_size(value: &str) -> Result<u64, String> {
         .map_err(|err| format!("expected a size such as \"10 MB\": {err}"))
 }
 
-/// A size for `api_cache_max_file_size`: at most the cache's total size,
-/// because a larger entry would evict every entry, itself too.
-fn parse_cache_file_size(value: &str) -> Result<u64, String> {
+/// A size for `api_cache_max_file_size`: at most `max_size`, the cache's
+/// total size, because a larger entry would evict every entry, itself too.
+fn parse_cache_file_size(value: &str, max_size: u64) -> Result<u64, String> {
     let size = parse_byte_size(value)?;
-    let max = crate::api_cache::MAX_TOTAL_SIZE;
-    if size > max {
+    if size > max_size {
         return Err(format!(
-            "the maximum is {}",
-            bytesize::ByteSize(max).display().iec()
+            "the maximum is api_cache_max_size, {}",
+            bytesize::ByteSize(max_size).display().iec()
         ));
     }
     Ok(size)
@@ -919,7 +934,8 @@ mod tests {
             "https_proxy = \"http://proxy.corp:8080\"\n\
              container_engine = \"podman\"\n\
              update_channel = \"unstable\"\n\
-             api_cache_max_file_size = 1234\n",
+             api_cache_max_file_size = 1234\n\
+             api_cache_max_size = 5678\n",
         )
         .unwrap();
         assert_eq!(
@@ -929,6 +945,7 @@ mod tests {
         assert_eq!(settings.container_engine(), Some(ContainerEngine::Podman));
         assert_eq!(settings.update_channel(), UpdateChannel::Unstable);
         assert_eq!(settings.api_cache_max_file_size(), 1234);
+        assert_eq!(settings.api_cache_max_size(), 5678);
     }
 
     #[test]
@@ -958,21 +975,40 @@ mod tests {
             settings.api_cache_max_file_size(),
             crate::api_cache::DEFAULT_MAX_FILE_SIZE
         );
+        assert_eq!(
+            settings.api_cache_max_size(),
+            crate::api_cache::DEFAULT_MAX_SIZE
+        );
     }
 
     #[test]
     fn the_cache_file_size_is_at_most_the_cache_size() {
-        let size = |value: &str| {
-            resolve_file(&format!("api_cache_max_file_size = \"{value}\"\n"))
+        let size = |contents: &str| {
+            resolve_file(contents)
                 .map(|settings| settings.api_cache_max_file_size())
                 .map_err(|err| err.to_string())
         };
-        assert_eq!(size("1 GiB"), Ok(1024 * 1024 * 1024));
         assert_eq!(
-            size("1025 MiB"),
+            size("api_cache_max_file_size = \"1 GiB\"\n"),
+            Ok(1024 * 1024 * 1024)
+        );
+        assert_eq!(
+            size("api_cache_max_file_size = \"1025 MiB\"\n"),
             Err(
                 "invalid setting `api_cache_max_file_size` in /test/settings.toml: \
-                 the maximum is 1.0 GiB"
+                 the maximum is api_cache_max_size, 1.0 GiB"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            size("api_cache_max_size = \"2 GiB\"\napi_cache_max_file_size = \"1025 MiB\"\n"),
+            Ok(1025 * 1024 * 1024)
+        );
+        assert_eq!(
+            size("api_cache_max_size = \"1 MiB\"\napi_cache_max_file_size = \"2 MiB\"\n"),
+            Err(
+                "invalid setting `api_cache_max_file_size` in /test/settings.toml: \
+                 the maximum is api_cache_max_size, 1.0 MiB"
                     .to_owned()
             )
         );

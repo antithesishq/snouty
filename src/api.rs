@@ -890,6 +890,7 @@ impl AntithesisApi {
         let cache = ApiCache::new(
             cache_dir,
             settings.api_cache_max_file_size(),
+            settings.api_cache_max_size(),
             base_url.clone(),
             verbose,
         );

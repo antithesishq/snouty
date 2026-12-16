@@ -2002,7 +2002,7 @@ mod tests {
     /// Login never takes the registry from the response cache.
     #[tokio::test]
     async fn login_does_not_read_the_registry_from_the_response_cache() -> Result<()> {
-        use crate::api_cache::{ApiCache, CachePolicy, DEFAULT_MAX_FILE_SIZE};
+        use crate::api_cache::{ApiCache, CachePolicy, DEFAULT_MAX_FILE_SIZE, DEFAULT_MAX_SIZE};
 
         let env = LoginEnv::with_registry(
             200,
@@ -2011,6 +2011,7 @@ mod tests {
         let cache = ApiCache::new(
             Some(env.api_cache_dir()),
             DEFAULT_MAX_FILE_SIZE,
+            DEFAULT_MAX_SIZE,
             normalize_base_url(&env.base_url.parse()?),
             false,
         );

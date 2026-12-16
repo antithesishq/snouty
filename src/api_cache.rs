@@ -14,8 +14,8 @@
 //!
 //! The cache lives on disk in `$XDG_CACHE_HOME/snouty`, in a directory with
 //! mode 0700, because some responses, such as logs, can hold sensitive data.
-//! It survives reboots, so each commit trims it to [`MAX_TOTAL_SIZE`] (see
-//! [`trim`]).
+//! It survives reboots, so each commit trims it to its size limit (see
+//! [`trim`], and [`crate::settings::Settings::api_cache_max_size`]).
 //!
 //! The cache is infallible by construction: every cache error — unreadable
 //! entry, unwritable directory, corrupt index — degrades to a cache miss and
@@ -61,8 +61,9 @@ const CACHE_DIR_NAME: &str = "api-cache-v4";
 /// [`crate::settings::Settings::api_cache_max_file_size`] to override).
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
-/// The total size of the entries that [`trim`] keeps.
-pub const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
+/// The total size of the entries that [`trim`] keeps (see
+/// [`crate::settings::Settings::api_cache_max_size`] to override).
+pub const DEFAULT_MAX_SIZE: u64 = 1024 * 1024 * 1024;
 
 /// A file under `<cache>/tmp` older than this is the partial write of an
 /// interrupted process. A live writer touches its file on each write, and a
@@ -243,11 +244,11 @@ struct Content {
 }
 
 /// Delete the expired entries and the stale temp files under `dir`, then
-/// the oldest entries until their content totals at most `max_total_size`
+/// the oldest entries until their content totals at most `max_size`
 /// bytes. Entries with the same body share one content file, so a content
 /// file is deleted only when no entry that stays refers to it. Errors are
 /// ignored: a file that another process removed first is gone either way.
-fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
+fn trim(dir: &Path, clock: &dyn Clock, max_size: u64) {
     for temp in files_older_than(&dir.join("tmp"), STALE_TEMP_AGE) {
         let _ = std::fs::remove_file(temp);
     }
@@ -281,7 +282,7 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
     }
     let mut total: u64 = contents.values().map(|content| content.size).sum();
     for entry in live {
-        if total <= max_total_size {
+        if total <= max_size {
             break;
         }
         debug!("API cache over its size limit, evicting the oldest entry");
@@ -328,18 +329,24 @@ pub struct ApiCache {
     /// request to show for a hit, so that line takes its place).
     verbose: bool,
     clock: Arc<dyn Clock>,
-    max_total_size: u64,
+    max_size: u64,
 }
 
 impl ApiCache {
-    pub fn new(dir: Option<PathBuf>, max_file_size: u64, base_url: String, verbose: bool) -> Self {
+    pub fn new(
+        dir: Option<PathBuf>,
+        max_file_size: u64,
+        max_size: u64,
+        base_url: String,
+        verbose: bool,
+    ) -> Self {
         Self {
             dir,
             max_file_size,
             base_url,
             verbose,
             clock: Arc::new(SystemClock),
-            max_total_size: MAX_TOTAL_SIZE,
+            max_size,
         }
     }
 
@@ -352,13 +359,10 @@ impl ApiCache {
         }
     }
 
-    /// The same cache, trimmed to `max_total_size`.
+    /// The same cache, trimmed to `max_size`.
     #[cfg(test)]
-    fn with_max_total_size(self, max_total_size: u64) -> Self {
-        Self {
-            max_total_size,
-            ..self
-        }
+    fn with_max_size(self, max_size: u64) -> Self {
+        Self { max_size, ..self }
     }
 
     /// The admission verdict for a response's headers. A disabled cache
@@ -403,8 +407,8 @@ impl ApiCache {
             return;
         }
         let clock = Arc::clone(&self.clock);
-        let max_total_size = self.max_total_size;
-        let _ = tokio::task::spawn_blocking(move || trim(&dir, &*clock, max_total_size)).await;
+        let max_size = self.max_size;
+        let _ = tokio::task::spawn_blocking(move || trim(&dir, &*clock, max_size)).await;
     }
 
     /// The content and remaining lifetime of the entry under `key`, or
@@ -661,6 +665,7 @@ mod tests {
         ApiCache::new(
             Some(dir.path().to_path_buf()),
             DEFAULT_MAX_FILE_SIZE,
+            DEFAULT_MAX_SIZE,
             "http://t".to_owned(),
             false,
         )
@@ -887,7 +892,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let clock = TestClock::default();
         // Each value below serializes to 18 bytes.
-        let cache = clock.cache(&dir).with_max_total_size(2 * 18);
+        let cache = clock.cache(&dir).with_max_size(2 * 18);
         let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
         for run in ["run-1", "run-2", "run-3"] {
             let tagged = Tagged::new(serde_json::json!({ "run_id": run }), HOUR);
@@ -907,7 +912,7 @@ mod tests {
         let clock = TestClock::default();
         let line = serde_json::json!({ "text": "one" });
         let line_size = serde_json::to_vec(&line).unwrap().len() as u64 + 1;
-        let cache = clock.cache(&dir).with_max_total_size(line_size);
+        let cache = clock.cache(&dir).with_max_size(line_size);
         let key = |run: &str| CacheKey::new("http://t", "get_run_logs", &(run));
         for (run, text) in [("run-1", "one"), ("run-2", "two")] {
             let values = [serde_json::json!({ "text": text })];

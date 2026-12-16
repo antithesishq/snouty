@@ -787,7 +787,8 @@ pub struct DebugArgs {
 
     /// Compute hours that the session may use, which sizes it in place of its
     /// duration. Most sessions run on 48 cores, so 48 compute hours is about
-    /// one hour. The server raises a value below 16 to 16.
+    /// one hour. The server raises a value below 16 to 16. Requires tenant
+    /// version 69 or newer.
     #[arg(long, value_parser = parse_compute_hours, conflicts_with = "duration")]
     pub max_compute_hours: Option<u32>,
 

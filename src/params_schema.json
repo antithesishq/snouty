@@ -123,7 +123,7 @@
         "antithesis.max_compute_hours": {
           "type": "string",
           "pattern": "^[1-9][0-9]*$",
-          "description": "Compute hours that the debugging session may use, a whole number. Sizes the session in place of antithesis.debugging.duration."
+          "description": "Compute hours that the debugging session may use, a whole number. Sizes the session in place of antithesis.debugging.duration. Requires tenant version 69 or newer."
         },
         "antithesis.event_description": {
           "type": "string",

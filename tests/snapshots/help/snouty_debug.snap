@@ -18,7 +18,8 @@ Example:
 
 The session stays available for the time that --duration gives, from 30 minutes
 to 6 hours. Without it, the server sets the time. Requires tenant version 67 or
-newer. To size the session by compute instead, use --max-compute-hours.
+newer. To size the session by compute instead, use --max-compute-hours, which
+requires tenant version 69 or newer.
 
 Extra parameters can be passed with --param, as for `snouty launch`. A --param
 cannot replace the value of a dedicated flag, such as --title:
@@ -63,7 +64,8 @@ Options:
       --max-compute-hours <MAX_COMPUTE_HOURS>
           Compute hours that the session may use, which sizes it in place of its
           duration. Most sessions run on 48 cores, so 48 compute hours is about
-          one hour. The server raises a value below 16 to 16
+          one hour. The server raises a value below 16 to 16. Requires tenant
+          version 69 or newer
 
       --title <TITLE>
           Debugging session title, shown as the test name in the run list

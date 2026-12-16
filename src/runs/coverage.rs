@@ -244,21 +244,12 @@ impl Function {
         }
     }
 
-    fn from_summary(row: CoverageSummaryFunction) -> Self {
+    /// A function of the totals, which has no locations.
+    fn counted(name: Option<String>, counts: Counts, first_reached: Option<FirstReached>) -> Self {
         Self {
-            name: Some(row.name),
-            counts: Counts::from(&row.locations),
-            first_reached: row.first_reached,
-            locations: Vec::new(),
-        }
-    }
-
-    /// The locations of a file that none of its functions has.
-    fn unnamed(counts: Counts) -> Self {
-        Self {
-            name: None,
+            name,
             counts,
-            first_reached: None,
+            first_reached,
             locations: Vec::new(),
         }
     }
@@ -310,6 +301,39 @@ struct File {
     classes: Vec<Class>,
 }
 
+impl File {
+    fn from_locations(path: Option<String>, locations: Vec<Location>) -> Self {
+        // By the API's class and full function name, so methods with one
+        // name in two classes, and two trait impls with one short name, like
+        // `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay
+        // apart.
+        let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> =
+            BTreeMap::new();
+        for location in locations {
+            functions
+                .entry((
+                    location.class.clone().filter(|class| !class.is_empty()),
+                    location.function.clone(),
+                ))
+                .or_default()
+                .push(location);
+        }
+        let classes = classes(
+            functions
+                .into_iter()
+                .map(|((class, name), locations)| {
+                    (class, Function::from_locations(name, locations))
+                })
+                .collect(),
+        );
+        Self {
+            path,
+            counts: classes.iter().map(Class::counts).sum(),
+            classes,
+        }
+    }
+}
+
 /// A module's files, classes and functions, each level in the order that
 /// the text and JSON print.
 struct Module {
@@ -340,37 +364,7 @@ impl Module {
         }
         let files: Vec<File> = files
             .into_iter()
-            .map(|(path, locations)| {
-                // By the API's class and full function name, so methods with
-                // one name in two classes, and two trait impls with one short
-                // name, like `<E as de::Error>::custom` and
-                // `<E as ser::Error>::custom`, stay apart.
-                let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> =
-                    BTreeMap::new();
-                for location in locations {
-                    functions
-                        .entry((
-                            location.class.clone().filter(|class| !class.is_empty()),
-                            location.function.clone(),
-                        ))
-                        .or_default()
-                        .push(location);
-                }
-                let classes = classes(
-                    functions
-                        .into_iter()
-                        .map(|((class, name), locations)| {
-                            (class, Function::from_locations(name, locations))
-                        })
-                        .collect(),
-                );
-                let counts = classes.iter().map(Class::counts).sum();
-                File {
-                    path,
-                    counts,
-                    classes,
-                }
-            })
+            .map(|(path, locations)| File::from_locations(path, locations))
             .collect();
         let label = labels.get(&id);
         Self {
@@ -393,9 +387,9 @@ impl Module {
         functions: Vec<CoverageSummaryFunction>,
     ) -> Self {
         let mut by_file: HashMap<Option<String>, Vec<CoverageSummaryFunction>> = HashMap::new();
-        for function in functions {
+        for mut function in functions {
             by_file
-                .entry(function.path.clone())
+                .entry(function.path.take())
                 .or_default()
                 .push(function);
         }
@@ -411,21 +405,28 @@ impl Module {
         let files = paths
             .into_iter()
             .map(|(path, counts)| {
-                let functions: Vec<(Option<String>, Function)> = by_file
+                let mut functions: Vec<(Option<String>, Function)> = by_file
                     .remove(&path)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|row| {
-                        let class = row.class.clone().filter(|class| !class.is_empty());
-                        (class, Function::from_summary(row))
+                        let class = row.class.filter(|class| !class.is_empty());
+                        let counts = Counts::from(&row.locations);
+                        (
+                            class,
+                            Function::counted(Some(row.name), counts, row.first_reached),
+                        )
                     })
                     .collect();
+                // The locations of the file that none of its functions has.
                 let rest = counts - functions.iter().map(|(_, function)| function.counts).sum();
-                let unnamed = (rest.total > 0).then(|| (None, Function::unnamed(rest)));
+                if rest.total > 0 {
+                    functions.push((None, Function::counted(None, rest, None)));
+                }
                 File {
                     path,
                     counts,
-                    classes: classes(functions.into_iter().chain(unnamed).collect()),
+                    classes: classes(functions),
                 }
             })
             .collect();
@@ -839,11 +840,12 @@ async fn summary_modules(
     while let Some(row) = rows.try_next().await? {
         match parse_summary_row(row)? {
             Some(SummaryRow::Module(module)) => modules.push(module),
-            Some(SummaryRow::File(file)) => {
-                files.entry(file.module_id.clone()).or_default().push(file);
-            }
-            Some(SummaryRow::Function(function)) => functions
-                .entry(function.module_id.clone())
+            Some(SummaryRow::File(mut file)) => files
+                .entry(std::mem::take(&mut file.module_id))
+                .or_default()
+                .push(file),
+            Some(SummaryRow::Function(mut function)) => functions
+                .entry(std::mem::take(&mut function.module_id))
                 .or_default()
                 .push(function),
             None => {}
@@ -904,11 +906,7 @@ pub(super) async fn cmd_runs_coverage(
             .left_stream()
     } else {
         requests
-            .then(|module_id| async move {
-                summary_modules(api, run_id, module_id, rollup)
-                    .await
-                    .map_err(|err| explain_coverage_error(run, err))
-            })
+            .then(|module_id| summary_modules(api, run_id, module_id, rollup))
             .map_ok(|modules| stream::iter(modules.into_iter().map(Ok)))
             .try_flatten()
             .right_stream()

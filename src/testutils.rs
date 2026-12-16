@@ -1033,6 +1033,14 @@ fn mock_query_param(query: Option<&str>, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
+/// Every value of a repeated parameter, as in `status=Passing&status=Failing`.
+fn mock_query_params(query: Option<&str>, key: &str) -> Vec<String> {
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned())
+        .collect()
+}
+
 // (run_id, status, created_at, launcher, description). An empty description
 // stands in for a run with no description (the field is omitted from the JSON).
 const MOCK_RUNS: &[(&str, &str, &str, &str, &str)] = &[
@@ -1268,9 +1276,7 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
 pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
 
 /// A run from release 67.6, before `MIN_COVERAGE_SUMMARY_RELEASE`. It has the
-/// locations and modules of run-1, but its coverage totals count nothing, as
-/// orbitinghail run 5c6b4c32f7bd634b9b0d98254a183c2b-67-6 does on release
-/// 69.2.
+/// locations and modules of run-1.
 pub(crate) const MOCK_PRE_COVERAGE_SUMMARY_RUN: &str = "5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6";
 
 /// Whether `run_id` has the coverage locations and modules of run-1.
@@ -1531,41 +1537,36 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
 /// `module_id`, as the server does. A module that `MOCK_MODULES` does not
 /// list is named by its ID. A `Stream_Error` line passes through.
 fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
-    if run_id == MOCK_PRE_COVERAGE_SUMMARY_RUN {
-        let summary = r#"{"kind":"run_summary","locations":{"total":0,"covered":0},"modules":{"total":0,"covered":0}}"#;
-        return (200, format!("{summary}\n"));
-    }
+    use std::collections::{BTreeMap, HashSet};
+
+    use indexmap::IndexMap;
+    use serde_json::{Value, json};
+
     let (status, body) = mock_route_coverage_locations(run_id, query);
     if status != 200 {
         return (status, body);
     }
-    let kinds: Vec<String> = query.map_or_default(|query| {
-        form_urlencoded::parse(query.as_bytes())
-            .filter(|(key, _)| key == "kind")
-            .map(|(_, value)| value.into_owned())
-            .collect()
-    });
-    let lines: Vec<serde_json::Value> = body
+    let kinds = mock_query_params(query, "kind");
+    let lines: Vec<Value> = body
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let (locations, errors): (Vec<_>, Vec<_>) = lines
         .into_iter()
         .partition(|line| line.get("module_id").is_some());
-    let totals = |locations: &[&serde_json::Value]| {
+    let totals = |locations: &[&Value]| {
         let covered = locations
             .iter()
             .filter(|location| location.get("first_reached").is_some())
             .count();
-        let mut row = serde_json::json!({
+        let mut row = json!({
             "locations": {"total": locations.len(), "covered": covered},
         });
         if let Some(first) = locations
             .iter()
             .filter_map(|location| location.get("first_reached"))
             .min_by(|a, b| {
-                let seconds =
-                    |reached: &serde_json::Value| reached["run_seconds"].as_f64().unwrap();
+                let seconds = |reached: &Value| reached["run_seconds"].as_f64().unwrap();
                 seconds(a).total_cmp(&seconds(b))
             })
         {
@@ -1574,7 +1575,7 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
         row
     };
     let mut rows = Vec::new();
-    let mut modules: indexmap::IndexMap<&str, Vec<&serde_json::Value>> = indexmap::IndexMap::new();
+    let mut modules: IndexMap<&str, Vec<&Value>> = IndexMap::new();
     for location in &locations {
         modules
             .entry(location["module_id"].as_str().unwrap())
@@ -1582,17 +1583,15 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
             .push(location);
     }
     for (&module_id, locations) in &modules {
-        let mut files: std::collections::BTreeMap<&str, Vec<&serde_json::Value>> =
-            std::collections::BTreeMap::new();
-        let mut functions: std::collections::BTreeMap<_, Vec<&serde_json::Value>> =
-            std::collections::BTreeMap::new();
+        let mut files: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        let mut functions: BTreeMap<_, Vec<&Value>> = BTreeMap::new();
         for &location in locations {
-            let file = location.get("file").and_then(serde_json::Value::as_str);
+            let file = location.get("file").and_then(Value::as_str);
             if let Some(file) = file {
                 files.entry(file).or_default().push(location);
             }
-            if let Some(function) = location.get("function").and_then(serde_json::Value::as_str) {
-                let class = location.get("class").and_then(serde_json::Value::as_str);
+            if let Some(function) = location.get("function").and_then(Value::as_str) {
+                let class = location.get("class").and_then(Value::as_str);
                 functions
                     .entry((file, class, function))
                     .or_default()
@@ -1612,9 +1611,9 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
             }
             rows.push(row);
         }
-        let reached_functions = |locations: &[&serde_json::Value]| {
-            let mut all = std::collections::HashSet::new();
-            let mut reached = std::collections::HashSet::new();
+        let reached_functions = |locations: &[&Value]| {
+            let mut all = HashSet::new();
+            let mut reached = HashSet::new();
             for location in locations {
                 let function = (&location["file"], &location["class"], &location["function"]);
                 all.insert(function);
@@ -1622,7 +1621,7 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
                     reached.insert(function);
                 }
             }
-            serde_json::json!({"total": all.len(), "covered": reached.len()})
+            json!({"total": all.len(), "covered": reached.len()})
         };
         for (file, locations) in &files {
             let mut row = totals(locations);
@@ -1646,7 +1645,7 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
             .values()
             .filter(|locations| locations.iter().any(|l| l.get("first_reached").is_some()))
             .count();
-        row["files"] = serde_json::json!({"total": files.len(), "covered": reached_files});
+        row["files"] = json!({"total": files.len(), "covered": reached_files});
         rows.push(row);
     }
     let lines: Vec<String> = rows
@@ -1835,10 +1834,7 @@ fn mock_route_list_run_properties(run_id: &str, query: Option<&str>) -> (u16, St
     }
 
     // The status filter repeats: `status=Passing&status=Failing`.
-    let statuses: Vec<String> = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .filter(|(k, _)| k == "status")
-        .map(|(_, v)| v.into_owned())
-        .collect();
+    let statuses = mock_query_params(query, "status");
     let after = mock_query_param(query, "after");
 
     let [failing, failing_nonevent, pending, passing] = MOCK_PROPERTIES;

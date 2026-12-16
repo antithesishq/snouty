@@ -52,13 +52,13 @@ runs:
     - if: inputs.mise == 'true'
       uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       with:
-        version: "2026.11.8"
+        version: "2026.12.4"
         # The SHA-256 of the mise binary of that release, per runner platform.
         sha256: >-
           ${{ fromJSON('{
-            "Linux-X64": "32b6abe844efa43d37d7ac4ed21d2ec41e9479d66feb19b0db8d2c548cd6e36d",
-            "macOS-ARM64": "3e390ecbcf7f03e91e72c920a248a0f149f00d77ae95d37ea1736a1c7b42fee6",
-            "macOS-X64": "efedda14eb491af096dc27daaccfd5c57caaf77f1b79c5e387b8a091b8938f66"
+            "Linux-X64": "afd33f0ecd6682a1760541af388d3b3edb005b7b225193af87221cba0bc45128",
+            "macOS-ARM64": "a59205557d94a9d43f334e5a336a69462df0e965ded1ee3bc9330f42fd92d54d",
+            "macOS-X64": "a9e32d9db700a072dc82d14e30b42d8eae0cc72c52e4c9f4334c8cf5ada8a8c0"
           }')[format('{0}-{1}', runner.os, runner.arch)] }}
         # A shim works only below mise.toml, and tests run tools from
         # temporary directories. The next step puts the tools on PATH instead.

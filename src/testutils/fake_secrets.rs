@@ -178,7 +178,7 @@ mod tests {
     /// the login kind of `GET /api/v0/registry`, such as `"auth": "docker"`.
     /// The name that gh-aw gives to the variable of an MCP script secret,
     /// such as `GH_AW_MCP_SCRIPTS_ENV_6_SNOUTY_ANTITHESIS_API_KEY`, is also
-    /// not a value. Its digit fails the uppercase test.
+    /// not a value. A digit in the name fails the uppercase test.
     fn allowed(value: &str) -> bool {
         let names_a_variable = value
             .strip_prefix('$')

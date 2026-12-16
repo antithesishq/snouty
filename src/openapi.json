@@ -2098,7 +2098,7 @@
       "post": {
         "operationId": "launchMvd",
         "summary": "Launch a debugging session",
-        "description": "Kicks off a multiverse debugging session that'll be available for six hours. Returns an HTTP status code indicating whether the debugging session request was successfully accepted and the session is getting ready.\n\nThe target test run is identified by `antithesis.debugging.run_id`. For backwards compatibility, `antithesis.debugging.session_id` is also accepted — prefer `run_id` for new integrations.",
+        "description": "Kicks off a multiverse debugging session that'll be available for an hour by default; set `antithesis.max_compute_hours` or `antithesis.debugging.duration` to change that. Returns an HTTP status code indicating whether the debugging session request was successfully accepted and the session is getting ready.\n\nThe target test run is identified by `antithesis.debugging.run_id`. For backwards compatibility, `antithesis.debugging.session_id` is also accepted — prefer `run_id` for new integrations.",
         "tags": [
           "Launch"
         ],
@@ -3721,7 +3721,8 @@
             "example": "basic_test on main"
           },
           "antithesis.duration": {
-            "description": "Desired duration of the test run in minutes.",
+            "description": "Deprecated: use `antithesis.max_compute_hours` instead. Desired duration of the test run in minutes.",
+            "deprecated": true,
             "type": "number",
             "example": 30
           },
@@ -3791,6 +3792,11 @@
             "description": "A boolean (represented as `\"true\"` or `\"false\"`) that indicates whether or not the run's results should be reflected in future reports as a historic result. Set to `\"true\"` when kicking off one-off, exploratory runs. Defaults to `\"false\"`.",
             "type": "boolean"
           },
+          "antithesis.max_compute_hours": {
+            "type": "string",
+            "description": "The compute hours the test run may use, setup included. A compute hour is a CPU-hour, so the wall-clock length this buys depends on the `antithesis.performance_tier`: on `standard`, 48 compute hours is about one hour. Higher values give more exploration. A launch that passes `antithesis.duration` but not this parameter is sized by the duration. The default, minimum and maximum depend on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "48"
+          },
           "antithesis.performance_tier": {
             "description": "The performance tier to use for the test run. Higher tiers explore system states faster through increased parallelism, consuming more core hours. Defaults to \"standard\".",
             "type": "string",
@@ -3805,6 +3811,11 @@
             "description": "A semicolon-delimited list of email addresses to receive the triage report link. If not specified, emails are sent to the default users configured for the endpoint.",
             "type": "string",
             "example": "user1@example.com; user2@example.com"
+          },
+          "antithesis.setup_timeout": {
+            "type": "string",
+            "description": "The most wall-clock minutes setup may take, from when your containers start until setup completes. A test run whose setup takes longer fails with a timeout error, and its report shows the setup done so far. Setup time also counts against `antithesis.max_compute_hours`. `0` means no limit. The default depends on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "10"
           },
           "antithesis.source": {
             "description": "An identifier used to separate property history in reports. Each property's history is generated from all previous runs sharing the same source value. Useful for tracking test history per branch.",
@@ -4283,7 +4294,8 @@
           },
           "antithesis.duration": {
             "type": "string",
-            "description": "Desired duration of the test run in minutes.",
+            "description": "Deprecated: use `antithesis.max_compute_hours` instead. Desired duration of the test run in minutes.",
+            "deprecated": true,
             "example": "30"
           },
           "antithesis.fault_exclusions": {
@@ -4357,6 +4369,11 @@
             ],
             "description": "A boolean (represented as `\"true\"` or `\"false\"`) that indicates whether or not the run's results should be reflected in future reports as a historic result. Set to `\"true\"` when kicking off one-off, exploratory runs. Defaults to `\"false\"`."
           },
+          "antithesis.max_compute_hours": {
+            "type": "string",
+            "description": "The compute hours the test run may use, setup included. A compute hour is a CPU-hour, so the wall-clock length this buys depends on the `antithesis.performance_tier`: on `standard`, 48 compute hours is about one hour. Higher values give more exploration. A launch that passes `antithesis.duration` but not this parameter is sized by the duration. The default, minimum and maximum depend on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "48"
+          },
           "antithesis.performance_tier": {
             "type": "string",
             "enum": [
@@ -4371,6 +4388,11 @@
             "type": "string",
             "description": "A semicolon-delimited list of email addresses to receive the triage report link. If not specified, emails are sent to the default users configured for the endpoint.",
             "example": "user1@example.com; user2@example.com"
+          },
+          "antithesis.setup_timeout": {
+            "type": "string",
+            "description": "The most wall-clock minutes setup may take, from when your containers start until setup completes. A test run whose setup takes longer fails with a timeout error, and its report shows the setup done so far. Setup time also counts against `antithesis.max_compute_hours`. `0` means no limit. The default depends on the launcher; see [Get a test launcher](#op-getLauncher).",
+            "example": "10"
           },
           "antithesis.source": {
             "type": "string",
@@ -4500,6 +4522,16 @@
                 "description": "A description of the debugging event or session.",
                 "example": "Investigate the failed assertion at this moment"
               },
+              "antithesis.debugging.duration": {
+                "type": "string",
+                "description": "Length of the debugging session in minutes, clamped to between 30 and 360. Defaults to 60. Ignored when `antithesis.max_compute_hours` is passed.",
+                "example": "60"
+              },
+              "antithesis.max_compute_hours": {
+                "type": "string",
+                "description": "The compute hours the debugging session may use. The session runs on a machine that for most runs has 48 cores, so 48 compute hours is about one hour. Values below 16 are raised to 16. Sizes the session instead of `antithesis.debugging.duration` when passed.",
+                "example": "48"
+              },
               "antithesis.report.recipients": {
                 "type": "string",
                 "description": "A semicolon-delimited list of email addresses that receive the link to the debugging session when ready. If not specified, emails are sent to the default users configured for the endpoint.",
@@ -4535,6 +4567,16 @@
                 "type": "string",
                 "description": "A description of the debugging event or session.",
                 "example": "Investigate the failed assertion at this moment"
+              },
+              "antithesis.debugging.duration": {
+                "type": "string",
+                "description": "Length of the debugging session in minutes, clamped to between 30 and 360. Defaults to 60. Ignored when `antithesis.max_compute_hours` is passed.",
+                "example": "60"
+              },
+              "antithesis.max_compute_hours": {
+                "type": "string",
+                "description": "The compute hours the debugging session may use. The session runs on a machine that for most runs has 48 cores, so 48 compute hours is about one hour. Values below 16 are raised to 16. Sizes the session instead of `antithesis.debugging.duration` when passed.",
+                "example": "48"
               },
               "antithesis.report.recipients": {
                 "type": "string",

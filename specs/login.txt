@@ -124,8 +124,8 @@ mock-server -release 67.0 200 '{"auth":"docker","registry_url":"user@registry.ex
 stderr -literal 'is not a container registry'
 ! exists reported_url/.config/snouty/settings.toml
 
-# Without a TTY, --oauth signs in with single sign-on, and fails before it
-# saves anything when the tenant has not enabled it.
+# Without a TTY, --oauth fails, and saves nothing, when the tenant has not
+# enabled single sign-on.
 isolate-home oauth_disabled
 mock-server 403 '{"message":"Forbidden"}'
 ! snouty login --tenant spec-tenant --oauth

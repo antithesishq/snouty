@@ -397,9 +397,9 @@ pub(crate) fn start_oauth_tenant(
     })
 }
 
-/// Finishes the browser sign-in that snouty started at `tenant`: sends the
-/// callback to the port in its login request, and returns that request's body.
-/// Call it once the login request has been answered.
+/// Completes the browser sign-in that snouty started at `tenant`, and returns
+/// the body of its login request. Call it after `tenant` answers the login
+/// request.
 pub(crate) fn complete_oauth_callback(
     rt: &tokio::runtime::Runtime,
     tenant: &wiremock::MockServer,

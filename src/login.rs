@@ -654,9 +654,9 @@ async fn prompt_for_auth(
     let url = &tenant_url.url;
     let oauth_config = fetch_cli_config(client, url, OAUTH_HTTP_TIMEOUT).await;
 
-    // The requests after the prompt use the same URL, so stop before
-    // the prompt when it cannot be reached. Any other error, such as a slow
-    // answer, means the host exists: login continues without single sign-on.
+    // Every later request uses this URL, so stop when it cannot be reached.
+    // Without `oauth_flag`, any other error, such as a slow answer, means the
+    // host exists: login continues without single sign-on.
     if let Err(err) = &oauth_config
         && let Some(unreachable) = tenant_url.unreachable(err)
     {

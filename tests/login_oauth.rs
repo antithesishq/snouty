@@ -1,6 +1,3 @@
-//! `snouty login --oauth` without a terminal: the path an agent takes while
-//! the user signs in at the browser.
-//!
 //! Linux only: the macOS browser opener has a fixed path, so the sign-in would
 //! open a real browser. On Linux, a `PATH` with no opener on it stops that.
 
@@ -48,8 +45,8 @@ fn the_oauth_flag_signs_in_without_a_terminal() {
         .spawn()
         .expect("spawn snouty login");
 
-    // Login prints this line after the login request, so the request is
-    // readable then.
+    // Login prints this line after the tenant answers its login request, so
+    // `complete_oauth_callback` can read that request.
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut seen = String::new();
     while !seen.contains("Waiting for you to complete sign-in") {

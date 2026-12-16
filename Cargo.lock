@@ -4200,6 +4200,7 @@ dependencies = [
  "headers",
  "hegeltest",
  "http",
+ "http-serde",
  "hyper",
  "indexmap",
  "indicatif",

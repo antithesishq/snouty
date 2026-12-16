@@ -11,12 +11,11 @@
 //!
 //! octocrab's cache layer sends the `ETag` of a cached response in
 //! `If-None-Match`, and serves the cached body on a 304. [`DiskCache`] keeps
-//! those responses in snouty's cache directory, so they last from one command
-//! to the next.
+//! those responses in a [`cacache`] store in snouty's cache directory, so
+//! they last from one command to the next.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -26,11 +25,9 @@ use http::{HeaderMap, Uri};
 use octocrab::Octocrab;
 use octocrab::service::middleware::cache::{CacheKey, CacheStorage, CacheWriter, CachedResponse};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::api::{CONNECT_TIMEOUT, client_builder};
 use crate::env;
-use crate::settings::write_atomically;
 use crate::user_agent::user_agent;
 
 const DEFAULT_HOST: &str = "github.com";
@@ -115,39 +112,51 @@ pub fn client(api: &str, token: Option<String>, cache: Option<PathBuf>) -> Resul
     if let Some(dir) = cache {
         builder = builder.cache(DiskCache {
             dir,
+            api: api.trim_end_matches('/').to_string(),
             hits: Mutex::default(),
         });
     }
     Ok(builder.build_with_reqwest(http)?)
 }
 
-/// One cached response, in one file named for the SHA-256 of its URI.
+/// The [`cacache`] metadata of a cached response: what octocrab needs
+/// besides the body, which cacache stores as it came.
 #[derive(Serialize, Deserialize)]
-struct Entry {
+struct Meta {
     key: CacheKey,
-    response: CachedResponse,
+    #[serde(with = "http_serde::header_map")]
+    headers: HeaderMap,
 }
 
 /// The cache is best effort: an entry that cannot be read or written is a
 /// miss.
 struct DiskCache {
     dir: PathBuf,
-    /// The entries that [`CacheStorage::try_hit`] read, so that `load`
-    /// returns the same entry even when another process replaces the file.
+    /// The API's URL. octocrab names a request by its path alone, so the
+    /// cache adds the API to keep the entries of two hosts apart.
+    api: String,
+    /// The responses that [`CacheStorage::try_hit`] read, so that `load`
+    /// returns the same response even when another process replaces it.
     hits: Mutex<HashMap<Uri, CachedResponse>>,
 }
 
-fn entry_path(dir: &Path, uri: &Uri) -> PathBuf {
-    dir.join(format!("{:x}", Sha256::digest(uri.to_string())))
+impl DiskCache {
+    fn key(&self, uri: &Uri) -> String {
+        match uri.scheme() {
+            Some(_) => uri.to_string(),
+            None => format!("{}{uri}", self.api),
+        }
+    }
 }
 
 impl CacheStorage for DiskCache {
     fn try_hit(&self, uri: &Uri) -> Option<CacheKey> {
-        let bytes = fs::read(entry_path(&self.dir, uri)).ok()?;
-        let entry: Entry = serde_json::from_slice(&bytes).ok()?;
+        let entry = cacache::metadata_sync(&self.dir, self.key(uri)).ok()??;
+        let Meta { key, headers } = serde_json::from_value(entry.metadata).ok()?;
+        let body = cacache::read_hash_sync(&self.dir, &entry.integrity).ok()?;
         let mut hits = self.hits.lock().expect("no panic holds the lock");
-        hits.insert(uri.clone(), entry.response);
-        Some(entry.key)
+        hits.insert(uri.clone(), CachedResponse { body, headers });
+        Some(key)
     }
 
     fn load(&self, uri: &Uri) -> Option<CachedResponse> {
@@ -157,26 +166,27 @@ impl CacheStorage for DiskCache {
 
     fn writer(&self, uri: &Uri, key: CacheKey, headers: HeaderMap) -> Box<dyn CacheWriter> {
         Box::new(DiskWriter {
-            path: entry_path(&self.dir, uri),
-            entry: Entry {
-                key,
-                response: CachedResponse {
-                    body: Vec::new(),
-                    headers,
-                },
+            dir: self.dir.clone(),
+            uri: self.key(uri),
+            key,
+            response: CachedResponse {
+                body: Vec::new(),
+                headers,
             },
         })
     }
 }
 
 struct DiskWriter {
-    path: PathBuf,
-    entry: Entry,
+    dir: PathBuf,
+    uri: String,
+    key: CacheKey,
+    response: CachedResponse,
 }
 
 impl CacheWriter for DiskWriter {
     fn write_body(&mut self, data: &[u8]) {
-        self.entry.response.body.extend_from_slice(data);
+        self.response.body.extend_from_slice(data);
     }
 }
 
@@ -200,17 +210,24 @@ impl Drop for DiskWriter {
     /// octocrab drops the writer when the body ends, or when the reader stops
     /// early. Store only a whole body, so that a cut-off body is never served.
     fn drop(&mut self) {
-        if !is_complete(&self.entry.response) {
+        if !is_complete(&self.response) {
             return;
         }
+        let CachedResponse { body, headers } = &mut self.response;
+        let meta = Meta {
+            key: self.key.clone(),
+            headers: std::mem::take(headers),
+        };
         let stored = (|| -> Result<()> {
-            if let Some(dir) = self.path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            write_atomically(&self.path, &serde_json::to_vec(&self.entry)?)
+            let mut writer = cacache::WriteOpts::new()
+                .metadata(serde_json::to_value(meta)?)
+                .open_sync(&self.dir, &self.uri)?;
+            std::io::Write::write_all(&mut writer, body)?;
+            writer.commit()?;
+            Ok(())
         })();
         if let Err(err) = stored {
-            log::debug!("could not cache {}: {err}", self.path.display());
+            log::debug!("could not cache {}: {err}", self.uri);
         }
     }
 }
@@ -287,5 +304,8 @@ mod tests {
             let body: serde_json::Value = github.get("/repos/o/r", None::<&()>).await.unwrap();
             assert_eq!(body, serde_json::json!({"n": 1}));
         }
+        // The body is stored as it came, not re-encoded.
+        let stored = cacache::read_sync(cache.path(), format!("{}/repos/o/r", server.uri()));
+        assert_eq!(stored.unwrap(), br#"{"n":1}"#);
     }
 }

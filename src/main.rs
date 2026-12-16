@@ -415,6 +415,9 @@ fn debug_typed_params(args: &DebugArgs) -> Params {
     if let Some(duration) = args.duration {
         params.insert(ANT_DEBUGGING_DURATION, duration.whole_minutes().to_string());
     }
+    if let Some(hours) = args.max_compute_hours {
+        params.insert(ANT_MAX_COMPUTE_HOURS, hours.to_string());
+    }
     if let Some(title) = &args.title {
         params.insert(ANT_TEST_NAME, title.as_str());
     }
@@ -457,6 +460,14 @@ async fn cmd_debug(
         return Err(user_error(format!(
             "invalid arguments: pass only one of {ANT_DEBUGGING_RUN_ID} and \
              {ANT_DEBUGGING_SESSION_ID}"
+        )));
+    }
+    // The server ignores the duration when the compute hours are set, and
+    // clap sees neither key when a --param sets it.
+    if params.contains_key(ANT_DEBUGGING_DURATION) && params.contains_key(ANT_MAX_COMPUTE_HOURS) {
+        return Err(user_error(format!(
+            "invalid arguments: pass only one of {ANT_DEBUGGING_DURATION} and \
+             {ANT_MAX_COMPUTE_HOURS}"
         )));
     }
     params.validate_debugging_params()?;

@@ -14,10 +14,8 @@
 //!
 //! The cache lives on disk in `$XDG_CACHE_HOME/snouty`, in a directory with
 //! mode 0700, because some responses, such as logs, can hold sensitive data.
-//! It survives reboots, so each commit trims it (see [`trim`]): it
-//! deletes expired entries, content that no entry refers to, and stale temp
-//! files, then the oldest entries until the content totals at most
-//! [`MAX_TOTAL_SIZE`].
+//! It survives reboots, so each commit trims it to [`MAX_TOTAL_SIZE`] (see
+//! [`trim`]).
 //!
 //! The cache is infallible by construction: every cache error — unreadable
 //! entry, unwritable directory, corrupt index — degrades to a cache miss and
@@ -71,8 +69,9 @@ const MAX_TOTAL_SIZE: u64 = 1024 * 1024 * 1024;
 /// cacheable response does not take this long to stream.
 const STALE_TEMP_AGE: Duration = Duration::from_hours(24);
 
-/// Content that no entry refers to and is older than this is not part of a
-/// write in progress, which indexes its content right after it writes it.
+/// Content that no entry refers to and that is younger than this can belong
+/// to a write in progress, which indexes its content right after it writes
+/// it.
 const ORPHAN_AGE: Duration = Duration::from_mins(10);
 
 /// Env var that overrides the cache directory outright (used as-is, no
@@ -164,19 +163,18 @@ pub struct ApiCache {
     /// request to show for a hit, so that line takes its place).
     verbose: bool,
     clock: Arc<dyn Clock>,
-    /// The total entry size that [`trim`] keeps.
     max_total_size: u64,
 }
 
 /// The entry metadata field that holds the expiry (see [`Clock`]).
 const EXPIRES_AT: &str = "expires_at";
 
-/// The time source of the cache: it stamps each entry's write time, and
-/// mints and checks the expiry stored with each entry. An expiry is whole
-/// seconds since the Unix epoch, the unit of `max-age`.
+/// The cache's time source. It stamps each entry's write time, and mints and
+/// checks its expiry in whole seconds since the Unix epoch, the unit of
+/// `max-age`.
 trait Clock: std::fmt::Debug + Send + Sync {
-    /// The time since the Unix epoch. Entries outlive the process, so a
-    /// monotonic clock would not do.
+    /// Wall-clock time since the Unix epoch, because entries outlive the
+    /// process.
     fn now(&self) -> Duration;
 
     /// The expiry of an entry that lives for `lifetime` from now.
@@ -226,7 +224,6 @@ fn content_path(dir: &Path, integrity: &cacache::Integrity) -> PathBuf {
         .join(&hash[4..])
 }
 
-/// Files under `dir` older than `age`.
 fn files_older_than(dir: &Path, age: Duration) -> impl Iterator<Item = PathBuf> + use<> {
     walkdir::WalkDir::new(dir)
         .into_iter()
@@ -302,10 +299,8 @@ fn trim(dir: &Path, clock: &dyn Clock, max_total_size: u64) {
         }
     }
 
-    // Content that no entry refers to is also left by an evicted broken
-    // entry, a replaced entry, or a process killed before it indexed its
-    // content. Only an old file is safe to delete: a new one can belong to
-    // a write in progress in another process.
+    // Evicted or replaced entries and killed writers also leave content
+    // that no entry refers to.
     let orphans = files_older_than(&dir.join("content-v2"), ORPHAN_AGE);
     for path in released.into_iter().chain(orphans) {
         if !contents.contains_key(&path) {
@@ -379,24 +374,10 @@ impl ApiCache {
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(bucket)).await;
     }
 
-    /// Commit the content that `writer` holds, `size` bytes, index it under
-    /// `key` as an entry that expires after `lifetime`, then trim the cache.
-    /// The index entry records the size for [`trim`]: cacache records 0 for
-    /// content of unknown size.
-    async fn commit(
-        &self,
-        key: &CacheKey,
-        writer: cacache::Writer,
-        lifetime: Duration,
-        size: usize,
-    ) {
+    /// Commit the entry that `writer` holds, then trim the cache.
+    async fn commit(&self, key: &CacheKey, writer: cacache::Writer) {
         let Some(dir) = self.dir.clone() else { return };
-        let committed = async {
-            let integrity = writer.commit().await?;
-            let opts = self.write_opts(lifetime).integrity(integrity).size(size);
-            cacache::index::insert_async(&dir, &key.key, opts).await
-        };
-        if let Err(err) = committed.await {
+        if let Err(err) = writer.commit().await {
             warn!("API cache commit failed for {key}: {err}");
             return;
         }
@@ -426,7 +407,7 @@ impl ApiCache {
         }
     }
 
-    /// The options that index an entry, written now, which expires after
+    /// The index options for an entry written now that expires after
     /// `lifetime`.
     fn write_opts(&self, lifetime: Duration) -> cacache::WriteOpts {
         let expiry = self.clock.expiry(lifetime);
@@ -483,12 +464,16 @@ impl ApiCache {
             }
         };
         let written = async {
-            let mut writer = cacache::WriteOpts::new().open_hash(dir).await?;
+            let mut writer = self
+                .write_opts(lifetime)
+                .size(bytes.len())
+                .open(dir, &key.key)
+                .await?;
             writer.write_all(&bytes).await?;
             Ok::<_, color_eyre::Report>(writer)
         };
         match written.await {
-            Ok(writer) => self.commit(key, writer, lifetime, bytes.len()).await,
+            Ok(writer) => self.commit(key, writer).await,
             Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
         }
     }
@@ -556,16 +541,15 @@ impl ApiCache {
                     if let Some(Tee {
                         cache,
                         key,
-                        lifetime,
                         writer: Some(writer),
-                        written,
                         complete,
+                        ..
                     }) = tee
                     {
                         if complete.is_some_and(|complete| !complete.load(Ordering::Relaxed)) {
                             debug!("API cache entry for {key} is incomplete, not caching");
                         } else {
-                            cache.commit(&key, writer, lifetime, written).await;
+                            cache.commit(&key, writer).await;
                         }
                     }
                     return None;
@@ -594,11 +578,8 @@ impl ApiCache {
 struct Tee {
     cache: ApiCache,
     key: CacheKey,
-    /// How long the entry lives once committed.
     lifetime: Duration,
-    /// The content writer, opened on the first value.
     writer: Option<cacache::Writer>,
-    /// Bytes written so far.
     written: usize,
     /// For a [`CachePolicy::CacheableOnceComplete`] stream, the flag that
     /// must be set for the entry to commit.
@@ -622,7 +603,8 @@ impl Tee {
                 .dir
                 .as_ref()
                 .expect("a tee exists only for an enabled cache");
-            match cacache::WriteOpts::new().open_hash(dir).await {
+            let opts = self.cache.write_opts(self.lifetime);
+            match opts.open(dir, &self.key.key).await {
                 Ok(writer) => self.writer = Some(writer),
                 Err(err) => {
                     warn!(
@@ -897,7 +879,7 @@ mod tests {
         assert!(cache.lookup_value::<Value>(&key("run-3")).await.is_some());
     }
 
-    // A stream's size is unknown when its writer opens, and must still count.
+    // A streamed entry counts toward the total.
     #[tokio::test]
     async fn a_commit_counts_the_size_of_a_stream() {
         let dir = TempDir::new().unwrap();
@@ -988,8 +970,8 @@ mod tests {
         store("run-2", HOUR).await;
         clock.advance(Duration::from_secs(60));
         store("run-3", HOUR).await;
-        // run-3 shares the content too, so evict it to leave run-2 the only
-        // live entry that refers to it.
+        // Evict run-3 so that run-2 is the only live entry that refers to
+        // the shared content.
         cache.evict(&key("run-3")).await;
         let tagged = Tagged::new(serde_json::json!({"other": true}), HOUR);
         cache.store_value(&key("run-4"), &tagged).await;

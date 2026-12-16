@@ -462,6 +462,14 @@ async fn cmd_debug(
              {ANT_DEBUGGING_SESSION_ID}"
         )));
     }
+    // The server ignores the duration when the compute hours are set, and
+    // clap sees neither key when a --param sets it.
+    if params.contains_key(ANT_DEBUGGING_DURATION) && params.contains_key(ANT_MAX_COMPUTE_HOURS) {
+        return Err(user_error(format!(
+            "invalid arguments: pass only one of {ANT_DEBUGGING_DURATION} and \
+             {ANT_MAX_COMPUTE_HOURS}"
+        )));
+    }
     params.validate_debugging_params()?;
 
     let api = AntithesisApi::new(settings, verbose)?;

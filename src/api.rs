@@ -82,11 +82,9 @@ pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
 /// Only a run created on this release or later has a run status stream.
 pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 
-/// Only a run created on this release or later has coverage totals. On
-/// orbitinghail, release 69.2, a run from 67.6 reports no locations in its
-/// totals, and runs from 68.1, 69.0 and 69.2 report the counts that their
-/// locations give.
-pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 1);
+/// Only a run created on this release or later has full coverage: before 68.0
+/// the fuzzer writes reached locations only behind an internal flag.
+pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 0);
 
 /// The first tenant release that serves the coverage totals. An earlier
 /// tenant answers 404. `runs coverage` assumes the tenant meets this;

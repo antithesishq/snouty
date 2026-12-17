@@ -123,5 +123,5 @@ stderr 'the server reported an error mid-stream: mock stream failure'
 # A run from before coverage fails before any request.
 ! snouty --verbose runs coverage 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6
 stderr 'run 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6 has no coverage'
-stderr 'release 68\.1 or later'
+stderr 'release 68\.0 or later'
 ! stderr '> GET'

@@ -1406,7 +1406,7 @@ mod tests {
         TenantRegistryAuth {
             registry: TENANT_HOST.parse().unwrap(),
             secret: FAKE_API_KEY_A.to_string(),
-            settings_path: Some(PathBuf::from("launch.toml")),
+            settings_path: Some(PathBuf::from("/work/launch.toml")),
         }
     }
 
@@ -1489,7 +1489,7 @@ esac
         let commands: Vec<&str> = log.iter().map(|fields| fields[0].as_str()).collect();
         assert_eq!(commands, ["push", "manifest", "manifest", "push"]);
         for fields in &log[..2] {
-            assert_eq!(fields[1..], ["expected", "launch.toml"]);
+            assert_eq!(fields[1..], ["expected", "/work/launch.toml"]);
         }
         for fields in &log[2..] {
             assert_eq!(
@@ -1560,7 +1560,7 @@ esac
             );
             assert_eq!(Path::new(&fields[2]), config_dir);
             assert_eq!(Path::new(&fields[3]), snouty);
-            assert_eq!(fields[4], "launch.toml");
+            assert_eq!(fields[4], "/work/launch.toml");
             assert_eq!(Path::new(&fields[5]), config_dir);
         }
         assert!(!auth_file.exists(), "{}", auth_file.display());

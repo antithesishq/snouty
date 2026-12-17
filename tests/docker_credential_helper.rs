@@ -61,6 +61,21 @@ fn assert_get_prints_the_credential(command: &mut Command) {
         ));
 }
 
+/// A new directory in `dir` for each of `names`.
+fn subdirs<const N: usize>(dir: &TempDir, names: [&str; N]) -> [PathBuf; N] {
+    names.map(|name| {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    })
+}
+
+fn write_k8s_config(work: &Path) {
+    let manifests = work.join("k8s_config/manifests");
+    std::fs::create_dir_all(&manifests).unwrap();
+    std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
+}
+
 /// A symlink to `snouty` named `docker-credential-snouty` runs the helper. It
 /// works alone in a directory, with no `snouty` on PATH.
 #[test]
@@ -657,21 +672,6 @@ fn docker_reads_auth_config(docker: &Path) -> bool {
     let version = semver::Version::parse(version.trim())
         .unwrap_or_else(|err| panic!("Docker client version {version:?}: {err}"));
     version >= semver::Version::new(28, 3, 0)
-}
-
-/// A new directory in `dir` for each of `names`.
-fn subdirs<const N: usize>(dir: &TempDir, names: [&str; N]) -> [PathBuf; N] {
-    names.map(|name| {
-        let path = dir.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        path
-    })
-}
-
-fn write_k8s_config(work: &Path) {
-    let manifests = work.join("k8s_config/manifests");
-    std::fs::create_dir_all(&manifests).unwrap();
-    std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
 }
 
 /// How a wrapper of podman changes the environment of podman, and so of the

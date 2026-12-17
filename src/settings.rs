@@ -25,8 +25,7 @@ pub use choice::{ContainerEngine, UpdateChannel};
 pub use show::cmd_settings_show;
 
 pub const SNOUTY_SETTINGS_PATH_VAR_NAME: &str = "SNOUTY_SETTINGS_PATH";
-/// Overrides the global settings directory. `snouty launch` sets it for the
-/// podman credential helper.
+/// The global settings directory, in place of `$XDG_CONFIG_HOME/snouty`.
 pub const SNOUTY_CONFIG_DIR_VAR_NAME: &str = "SNOUTY_CONFIG_DIR";
 pub const ANTITHESIS_TENANT_VAR_NAME: &str = "ANTITHESIS_TENANT";
 pub const ANTITHESIS_REGISTRY_VAR_NAME: &str = "ANTITHESIS_REGISTRY";

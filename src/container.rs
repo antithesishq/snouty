@@ -723,9 +723,8 @@ const PATH_ENV: &str = "PATH";
 /// The registry env of podman. Podman never gets the secret in a file: it
 /// gets an auth file that sends it to the credential helper [`HELPER_NAME`],
 /// which writes the secret to a pipe, and a `PATH` with `config_dir` first,
-/// after a link of the helper to snouty there. The helper also gets
-/// `config_dir` in [`SNOUTY_CONFIG_DIR_VAR_NAME`], because a wrapper of
-/// podman can set its own `XDG_CONFIG_HOME`. `config_dir` already holds the
+/// after a link of the helper to snouty there, and `config_dir` in
+/// [`SNOUTY_CONFIG_DIR_VAR_NAME`]. `config_dir` already holds the
 /// credentials, so a user who can write it can already read them, and a link
 /// there gives no new trust to anyone. The `PATH` entry is absolute because
 /// podman does not run a helper that it finds through a relative entry, such

@@ -360,8 +360,8 @@ fn push_and_pull_through_the_helper(runtime: &dyn snouty::container::ContainerRu
 ///
 /// The tenant and the registry come from the global settings file, which
 /// each helper reads. For podman, the engine script sets its own
-/// `XDG_CONFIG_HOME`, as a Nix wrapper of podman does, so the helper finds
-/// that file only through the config dir that the launch passes to it.
+/// `XDG_CONFIG_HOME`, so the helper finds that file only through
+/// `SNOUTY_CONFIG_DIR`.
 /// During the push, no file in `TMPDIR` (where
 /// snouty keeps the auth file), the `XDG_CONFIG_HOME` of the launch (where
 /// it links the helper) or the working directory holds the secret.
@@ -681,7 +681,6 @@ fn docker_reads_auth_config(docker: &Path) -> bool {
 /// helper. `$elsewhere` is an empty directory.
 const WRAPPERS: &[(&str, &str)] = &[
     ("none", ""),
-    // The Nix wrapper of podman does this.
     (
         "its own XDG_CONFIG_HOME",
         r#"export XDG_CONFIG_HOME="$elsewhere""#,

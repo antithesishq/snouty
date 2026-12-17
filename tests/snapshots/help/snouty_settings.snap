@@ -8,8 +8,7 @@ read, and the credentials file.
 
 snouty reads the global settings file, which holds your own settings, and
 `snouty login` writes it. It is settings.toml in the global settings directory:
-$SNOUTY_CONFIG_DIR when it is set, else $XDG_CONFIG_HOME/snouty, or
-~/.config/snouty when XDG_CONFIG_HOME is not set.
+$SNOUTY_CONFIG_DIR, else $XDG_CONFIG_HOME/snouty, else ~/.config/snouty.
 
 To use another settings file as well, name it with --settings or
 SNOUTY_SETTINGS_PATH. The file must exist. A value in that file overrides the

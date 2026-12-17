@@ -349,3 +349,86 @@ pub(crate) fn snouty_with_mock_server(mock: &MockServer) -> Command {
         .env("ANTITHESIS_BASE_URL", &mock.url);
     cmd
 }
+
+/// A mock tenant that signs in with single sign-on and reports `registry` from
+/// `/api/v0/registry`. wiremock serves from its own thread, so `rt` only
+/// mounts the mocks.
+pub(crate) fn start_oauth_tenant(
+    rt: &tokio::runtime::Runtime,
+    registry: serde_json::Value,
+) -> wiremock::MockServer {
+    use serde_json::json;
+    use snouty::testutils::fake_secrets::{FAKE_ACCESS_TOKEN_A, FAKE_REFRESH_TOKEN_A};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    rt.block_on(async {
+        let tenant = wiremock::MockServer::start().await;
+        for (verb, route, body) in [
+            (
+                "GET",
+                "/auth/cli/config",
+                json!({"port_strategy": "ephemeral"}),
+            ),
+            (
+                "POST",
+                "/auth/cli/login",
+                json!({"location": "https://idp.example.com/authorize"}),
+            ),
+            (
+                "POST",
+                "/auth/cli/token",
+                json!({"antithesis_token": FAKE_ACCESS_TOKEN_A, "refresh_token": FAKE_REFRESH_TOKEN_A}),
+            ),
+            (
+                "GET",
+                "/api/version",
+                json!({"latest_api_version": "v1", "release_version": "67.0"}),
+            ),
+            ("GET", "/api/v0/registry", registry),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&tenant)
+                .await;
+        }
+        tenant
+    })
+}
+
+/// Completes the browser sign-in that snouty started at `tenant`, and returns
+/// the body of its login request. Call it after `tenant` answers the login
+/// request.
+pub(crate) fn complete_oauth_callback(
+    rt: &tokio::runtime::Runtime,
+    tenant: &wiremock::MockServer,
+) -> serde_json::Value {
+    use snouty::testutils::fake_secrets::{FAKE_OAUTH_CODE, FAKE_OAUTH_FLOW_TOKEN};
+
+    let login: serde_json::Value = rt
+        .block_on(tenant.received_requests())
+        .expect("wiremock records requests")
+        .into_iter()
+        .find(|request| request.url.path() == "/auth/cli/login")
+        .expect("a login request")
+        .body_json()
+        .expect("a JSON login body");
+    let port = login["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .expect("a port number");
+
+    let mut callback =
+        std::net::TcpStream::connect(("127.0.0.1", port)).expect("reach the callback");
+    write!(
+        callback,
+        "GET /callback?code={FAKE_OAUTH_CODE}&state={FAKE_OAUTH_FLOW_TOKEN} HTTP/1.1\r\n\
+         Host: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send the callback");
+    // snouty can exit before it writes the whole result page, so the page
+    // itself is not checked.
+    let _ = callback.read_to_end(&mut Vec::new());
+    login
+}

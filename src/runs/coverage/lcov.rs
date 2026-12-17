@@ -17,21 +17,21 @@ use crate::api::LocationCoverage as Location;
 
 /// The lines and functions of one file.
 #[derive(Default)]
-struct Record {
+struct Record<'a> {
     /// Whether the run reached each line.
     lines: BTreeMap<i64, bool>,
-    /// The first line of each function, and whether the run reached it.
-    functions: BTreeMap<String, (i64, bool)>,
+    /// The first line of each function, by class and function, and whether
+    /// the run reached it.
+    functions: BTreeMap<(Option<&'a str>, &'a str), (i64, bool)>,
 }
 
 /// A function's name in LCOV: with its class, when the API gives one, as
 /// `Class.method`.
-fn function_name(location: &Location) -> Option<String> {
-    let function = location.function.as_deref()?;
-    Some(match location.class.as_deref() {
-        Some(class) if !class.is_empty() => format!("{class}.{function}"),
-        _ => function.to_string(),
-    })
+fn function_name(class: Option<&str>, function: &str) -> String {
+    match class {
+        Some(class) => format!("{class}.{function}"),
+        None => function.to_string(),
+    }
 }
 
 /// Write a record for each file of a module's `locations`. Returns whether
@@ -48,23 +48,31 @@ pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<
         for line in begin..=end {
             *record.lines.entry(line).or_default() |= reached;
         }
-        if let Some(name) = function_name(location) {
-            let (first, hit) = record.functions.entry(name).or_insert((begin, false));
+        if let Some(function) = location.function.as_deref() {
+            let class = location.class.as_deref().filter(|class| !class.is_empty());
+            let (first, hit) = record
+                .functions
+                .entry((class, function))
+                .or_insert((begin, false));
             *first = (*first).min(begin);
             *hit |= reached;
         }
     }
     for (file, record) in &records {
         writeln!(out, "SF:{file}")?;
-        let mut functions: Vec<_> = record.functions.iter().collect();
-        functions.sort_by_key(|(name, (line, _))| (*line, *name));
-        for (name, (line, _)) in &functions {
+        let mut functions: Vec<_> = record
+            .functions
+            .iter()
+            .map(|(&(class, function), &(line, hit))| (function_name(class, function), line, hit))
+            .collect();
+        functions.sort_by(|(a, a_line, _), (b, b_line, _)| (a_line, a).cmp(&(b_line, b)));
+        for (name, line, _) in &functions {
             writeln!(out, "FN:{line},{name}")?;
         }
-        for (name, (_, hit)) in &functions {
+        for (name, _, hit) in &functions {
             writeln!(out, "FNDA:{},{name}", u8::from(*hit))?;
         }
-        let hit_functions = functions.iter().filter(|(_, (_, hit))| *hit).count();
+        let hit_functions = functions.iter().filter(|(_, _, hit)| *hit).count();
         writeln!(out, "FNF:{}", functions.len())?;
         writeln!(out, "FNH:{hit_functions}")?;
         for (line, hit) in &record.lines {
@@ -136,8 +144,14 @@ mod tests {
     #[test]
     fn locations_without_a_file_or_line_are_left_out() {
         let (out, any) = lcov(&[
-            location(json!({"address": "1", "function": "f", "begin_line": 3}), true),
-            location(json!({"address": "2", "file": "a.rs", "function": "f"}), true),
+            location(
+                json!({"address": "1", "function": "f", "begin_line": 3}),
+                true,
+            ),
+            location(
+                json!({"address": "2", "file": "a.rs", "function": "f"}),
+                true,
+            ),
         ]);
         assert!(!any);
         assert_eq!(out, "");

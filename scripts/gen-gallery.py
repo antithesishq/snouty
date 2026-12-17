@@ -2235,7 +2235,9 @@ def coverage_lcov(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         hits = re.findall(r"^DA:\d+,([01])$", record, re.M)
         lf = re.search(r"^LF:(\d+)$", record, re.M)
         lh = re.search(r"^LH:(\d+)$", record, re.M)
-        if not (lf and lh and int(lf[1]) == len(hits) and int(lh[1]) == hits.count("1")):
+        if not (
+            lf and lh and int(lf[1]) == len(hits) and int(lh[1]) == hits.count("1")
+        ):
             bad.append(record.splitlines()[0])
     status = re.search(
         r"^\S+ locations? · \d+\.\d% reached · run ", sr.result.stderr, re.M

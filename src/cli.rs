@@ -403,6 +403,25 @@ fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
             .and_then(|command| command.get_arguments().find(|arg| arg.get_id() == "json"))
             .is_some_and(clap::Arg::is_hide_set)
     });
+    let message = if no_json {
+        let name = path.join(" ");
+        format!("`snouty {name}` has no JSON output; run it without --json")
+    } else {
+        let Some(command) = tree::find(&path) else {
+            return Ok(());
+        };
+        let conflict = command.get_arguments().find(|arg| {
+            leaf.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine)
+                && command
+                    .get_arg_conflicts_with(arg)
+                    .iter()
+                    .any(|other| other.get_id() == "json")
+        });
+        match conflict {
+            Some(arg) => format!("the argument '{arg}' cannot be used with '--json'"),
+            None => return Ok(()),
+        }
+    };
     let mut root = command();
     root.build();
     let command = path.iter().fold(&mut root, |command, name| {
@@ -410,25 +429,7 @@ fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
             .find_subcommand_mut(name)
             .expect("clap parsed this subcommand")
     });
-    if no_json {
-        let name = path.join(" ");
-        return Err(command.error(
-            ErrorKind::ArgumentConflict,
-            format!("`snouty {name}` has no JSON output; run it without --json"),
-        ));
-    }
-    let conflict = command.get_arguments().find(|arg| {
-        leaf.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine)
-            && command
-                .get_arg_conflicts_with(arg)
-                .iter()
-                .any(|other| other.get_id() == "json")
-    });
-    if let Some(arg) = conflict {
-        let message = format!("the argument '{arg}' cannot be used with '--json'");
-        return Err(command.clone().error(ErrorKind::ArgumentConflict, message));
-    }
-    Ok(())
+    Err(command.error(ErrorKind::ArgumentConflict, message))
 }
 
 /// `snouty`'s clap command, with the long help of each command. clap

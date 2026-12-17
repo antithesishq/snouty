@@ -585,7 +585,7 @@ fn cmd_env_from_json(
     set_env_from_json(env, &value, key)
 }
 
-const MAX_PROBED_LINES: usize = 5;
+const MAX_PROBED_LINES: usize = 25;
 
 fn cmd_env_from_json_find(
     env: &mut testscript_rs::TestEnvironment,

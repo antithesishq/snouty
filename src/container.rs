@@ -17,7 +17,7 @@ use crate::process::output_with_timeout;
 use crate::registry::{self, Registry};
 use crate::settings::{
     ANTITHESIS_REGISTRY_VAR_NAME, CONTAINER_ENGINE_VAR_NAME, ContainerEngine,
-    SNOUTY_SETTINGS_PATH_VAR_NAME, Settings, mkdir,
+    SNOUTY_CONFIG_DIR_VAR_NAME, SNOUTY_SETTINGS_PATH_VAR_NAME, Settings, mkdir,
 };
 
 /// Wall-clock budget for each synchronous docker/podman call made while
@@ -721,7 +721,10 @@ const PATH_ENV: &str = "PATH";
 /// The registry env of podman. Podman never gets the secret in a file: it
 /// gets an auth file that sends it to the credential helper [`HELPER_NAME`],
 /// which writes the secret to a pipe, and a `PATH` with `config_dir` first,
-/// after a link of the helper to snouty there. `config_dir` already holds the
+/// after a link of the helper to snouty there. The helper also gets
+/// `config_dir` in [`SNOUTY_CONFIG_DIR_VAR_NAME`], so that it reads the
+/// settings and the credential of the launch when a wrapper of podman sets
+/// its own `XDG_CONFIG_HOME`. `config_dir` already holds the
 /// credentials, so a user who can write it can already read them, and a link
 /// there gives no new trust to anyone. The `PATH` entry is absolute because
 /// podman does not run a helper that it finds through a relative entry, such
@@ -738,8 +741,9 @@ fn podman_registry_env(
     mkdir(&dir, true, 0o700).wrap_err_with(|| format!("failed to create {}", dir.display()))?;
     link_credential_helper(&dir)?;
     let path = std::env::var_os(PATH_ENV).unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)))
-        .wrap_err("cannot add the credential helper to PATH")?;
+    let path =
+        std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&path)))
+            .wrap_err("cannot add the credential helper to PATH")?;
     let contents = serde_json::json!({ "credHelpers": { auth.registry.authority(): CRED_HELPER } })
         .to_string();
     let auth_file = tempfile::NamedTempFile::new()
@@ -748,6 +752,7 @@ fn podman_registry_env(
     let env = vec![
         (REGISTRY_AUTH_FILE_ENV, auth_file.path().into()),
         (PATH_ENV, path),
+        (SNOUTY_CONFIG_DIR_VAR_NAME, dir.into_os_string()),
     ];
     Ok(TenantRegistryEnv::new(auth, env, Some(auth_file)))
 }
@@ -1500,7 +1505,7 @@ esac
     /// On the push and the manifest round trip to the tenant registry, podman
     /// gets an auth file that sends it to the snouty credential helper, finds
     /// the helper, a link to snouty in the config dir, first on its `PATH`,
-    /// and gets the settings flag of the launch. Neither file holds the
+    /// and gets the settings flag and the config dir of the launch. Neither file holds the
     /// secret, and the link replaces a stale link of a past launch. The auth
     /// file goes away with the runtime. Other round trips get none of this.
     #[test]
@@ -1520,7 +1525,7 @@ esac
 elif [ "$REGISTRY_AUTH_FILE" = '{auth_file}' ]; then auth=$(cat "$REGISTRY_AUTH_FILE")
 else auth=other; fi
 helper_dir=${{PATH%%:*}}
-printf '%s|%s|%s|%s|%s\n' "$1" "$auth" "$helper_dir" "$(readlink "$helper_dir/{HELPER_NAME}")" "${{SNOUTY_SETTINGS_PATH-unset}}" >> '{log}'
+printf '%s|%s|%s|%s|%s|%s\n' "$1" "$auth" "$helper_dir" "$(readlink "$helper_dir/{HELPER_NAME}")" "${{SNOUTY_SETTINGS_PATH-unset}}" "${{SNOUTY_CONFIG_DIR-unset}}" >> '{log}'
 case "$1" in
   push) for arg in "$@"; do case "$arg" in --digestfile=*) printf 'sha256:pushed' > "${{arg#--digestfile=}}";; esac; done;;
   manifest) echo '{{"manifests":[]}}';;
@@ -1556,6 +1561,7 @@ esac
             assert_eq!(Path::new(&fields[2]), config_dir);
             assert_eq!(Path::new(&fields[3]), snouty);
             assert_eq!(fields[4], "launch.toml");
+            assert_eq!(Path::new(&fields[5]), config_dir);
         }
         assert!(!auth_file.exists(), "{}", auth_file.display());
         let parent_path = parent_var(PATH_ENV);
@@ -1563,6 +1569,7 @@ esac
             assert_eq!(fields[1], parent_auth_state(REGISTRY_AUTH_FILE_ENV));
             assert_eq!(fields[2], parent_path.split(':').next().unwrap());
             assert_eq!(fields[4], parent_var(SNOUTY_SETTINGS_PATH_VAR_NAME));
+            assert_eq!(fields[5], parent_var(SNOUTY_CONFIG_DIR_VAR_NAME));
         }
     }
 

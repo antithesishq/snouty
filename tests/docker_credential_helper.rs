@@ -344,10 +344,12 @@ fn push_and_pull_through_the_helper(runtime: &dyn snouty::container::ContainerRu
 ///   in the global settings dir and puts first on the `PATH` of podman.
 ///
 /// The tenant and the registry come from the global settings file, which
-/// each helper reads, because it gets the `XDG_CONFIG_HOME` of the launch.
+/// each helper reads. For podman, the engine script sets its own
+/// `XDG_CONFIG_HOME`, as a Nix wrapper of podman does, so the helper finds
+/// that file only through the config dir that the launch passes to it.
 /// During the push, no file in `TMPDIR` (where
-/// snouty keeps the auth file), `$XDG_CONFIG_HOME` (where it links the
-/// helper) or the working directory holds the secret.
+/// snouty keeps the auth file), the `XDG_CONFIG_HOME` of the launch (where
+/// it links the helper) or the working directory holds the secret.
 ///
 /// The registry is at `127.0.0.1`, but the credential is only for
 /// `registry.acme.antithesis.com`. So the engine that snouty finds on PATH is
@@ -410,6 +412,7 @@ fn launch_pushes_with_the_registry_auth(runtime: &dyn snouty::container::Contain
         docker_helper_bin,
         tmp,
         xdg_config,
+        wrapper_config,
         cred_helpers_config,
         engine_cred_helpers_config,
         empty_config,
@@ -420,6 +423,7 @@ fn launch_pushes_with_the_registry_auth(runtime: &dyn snouty::container::Contain
         "docker-helper-bin",
         "tmp",
         "xdg-config",
+        "wrapper-config",
         "cred-helpers-config",
         "engine-cred-helpers-config",
         "empty-config",
@@ -438,7 +442,9 @@ fn launch_pushes_with_the_registry_auth(runtime: &dyn snouty::container::Contain
     if let Some(home) = std::env::var_os("HOME") {
         let containers = Path::new(&home).join(".config/containers");
         if containers.is_dir() {
-            std::os::unix::fs::symlink(containers, xdg_config.join("containers")).unwrap();
+            for config in [&xdg_config, &wrapper_config] {
+                std::os::unix::fs::symlink(&containers, config.join("containers")).unwrap();
+            }
         }
     }
     let manifests = work.join("k8s_config/manifests");
@@ -479,10 +485,11 @@ if [ -n "${{REGISTRY_AUTH_FILE-}}" ]; then
   sed '{to_addr}' "$REGISTRY_AUTH_FILE" > '{auth}'
   REGISTRY_AUTH_FILE='{auth}'
   PATH='{rewrite_bin}':$PATH
+  XDG_CONFIG_HOME='{wrapper_config}'
   if [ "$1" = push ]; then shift; set -- push --tls-verify=false "$@"; fi
 fi
 if [ "$1" = push ]; then
-  grep -rlF -D skip -e '{FAKE_API_KEY_A}' -e '{basic_auth}' "$TMPDIR" "$XDG_CONFIG_HOME" '{work}' >> '{found}'
+  grep -rlF -D skip -e '{FAKE_API_KEY_A}' -e '{basic_auth}' "$TMPDIR" '{xdg_config}' '{work}' >> '{found}'
 fi
 exec '{real}' "$@"
 "#,
@@ -490,6 +497,8 @@ exec '{real}' "$@"
                 engine_cred_helpers_config = engine_cred_helpers_config.display(),
                 auth = dir.path().join("auth.json").display(),
                 rewrite_bin = rewrite_bin.display(),
+                wrapper_config = wrapper_config.display(),
+                xdg_config = xdg_config.display(),
                 found = found.display(),
                 work = work.display(),
                 real = real_engine.display(),

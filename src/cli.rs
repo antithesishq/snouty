@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use clap::error::ErrorKind;
+use clap::parser::ValueSource;
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 
@@ -383,8 +384,14 @@ fn json(shape: JsonShape) -> clap::Arg {
     }
 }
 
-/// Refuses `--json` on a command that prints no JSON.
+/// Refuses `--json` on a command that prints no JSON, and with an argument
+/// that conflicts with it. clap checks a conflict before it copies the
+/// global `--json` down to the command, so it misses `snouty --json runs
+/// coverage --lcov`.
 fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+    if !matches.get_flag("json") {
+        return Ok(());
+    }
     let mut path = Vec::new();
     let mut leaf = matches;
     while let Some((name, sub)) = leaf.subcommand() {
@@ -396,19 +403,30 @@ fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
             .and_then(|command| command.get_arguments().find(|arg| arg.get_id() == "json"))
             .is_some_and(clap::Arg::is_hide_set)
     });
-    if matches.get_flag("json") && no_json {
+    let mut root = command();
+    root.build();
+    let command = path.iter().fold(&mut root, |command, name| {
+        command
+            .find_subcommand_mut(name)
+            .expect("clap parsed this subcommand")
+    });
+    if no_json {
         let name = path.join(" ");
-        let mut root = command();
-        root.build();
-        let command = path.iter().fold(&mut root, |command, name| {
-            command
-                .find_subcommand_mut(name)
-                .expect("clap parsed this subcommand")
-        });
         return Err(command.error(
             ErrorKind::ArgumentConflict,
             format!("`snouty {name}` has no JSON output; run it without --json"),
         ));
+    }
+    let conflict = command.get_arguments().find(|arg| {
+        leaf.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine)
+            && command
+                .get_arg_conflicts_with(arg)
+                .iter()
+                .any(|other| other.get_id() == "json")
+    });
+    if let Some(arg) = conflict {
+        let message = format!("the argument '{arg}' cannot be used with '--json'");
+        return Err(command.clone().error(ErrorKind::ArgumentConflict, message));
     }
     Ok(())
 }
@@ -1102,6 +1120,10 @@ pub struct RunsCoverageArgs {
     /// The deepest level of the tree: files, functions, or every location
     #[arg(long, value_enum, default_value_t)]
     pub rollup: CoverageRollup,
+
+    /// Print an LCOV tracefile of the lines and functions that the run reached
+    #[arg(long, conflicts_with_all = ["json", "rollup"])]
+    pub lcov: bool,
 }
 
 /// The deepest level of the `runs coverage` tree.

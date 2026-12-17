@@ -10,12 +10,17 @@
 //! Each module becomes a [`Module`] tree, then prints as text through
 //! [`tree::render`] or as one JSON line.
 //!
+//! With `--lcov`, the command reads only the locations, and writes each
+//! module as LCOV through [`lcov::write_module`].
+//!
 //! A location can lack a file, a class or a function. At each level, the
 //! locations with no name there form one group with a `None` name. The JSON
 //! gives that group a null name, and the text calls it `(no file)`,
 //! `(no class)` or `(no function)`. The text skips the file or class level
 //! when the unnamed group is the only one at that level, so that its children
 //! take its place.
+
+mod lcov;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Write};
@@ -36,7 +41,7 @@ use crate::OutputOptions;
 use crate::api::{
     self, AntithesisApi, CoverageCounts, CoverageSummaryFile, CoverageSummaryFunction,
     CoverageSummaryModule, FirstReached, GetRunCoverageKindItem, LocationCoverage as Location,
-    MIN_COVERAGE_TENANT_RELEASE,
+    MIN_COVERAGE_TENANT_RELEASE, RunStatus,
 };
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
 use crate::error::{api_error_status, user_error};
@@ -99,6 +104,19 @@ impl Counts {
         };
         let share = self.reached as f64 * 100.0 / self.total as f64;
         format!("{:.1}%", share.clamp(min, max))
+    }
+}
+
+impl From<&[Location]> for Counts {
+    fn from(locations: &[Location]) -> Self {
+        let reached = locations
+            .iter()
+            .filter(|location| location.first_reached.is_some())
+            .count();
+        Self {
+            reached: reached as u64,
+            total: locations.len() as u64,
+        }
     }
 }
 
@@ -768,6 +786,76 @@ fn by_module(
     })
 }
 
+/// The locations of each module, by module: a request for each module ID,
+/// or `None` for every module.
+fn module_locations<'a>(
+    api: &'a AntithesisApi,
+    run_id: &'a str,
+    module_ids: Vec<Option<&'a str>>,
+) -> impl Stream<Item = Result<Vec<Location>>> + 'a {
+    let locations = stream::iter(module_ids)
+        .then(move |module_id| async move {
+            Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
+        })
+        .try_flatten()
+        .and_then(|line| future::ready(parse_location(line)));
+    by_module(locations)
+}
+
+/// The note that a module of a catalog without source files needs a build
+/// with debug info.
+fn note_without_positions(module_id: &str) {
+    eprintln!(
+        "module {} has no source positions, so build it with debug info: \
+         for Rust, debug = 1 or -g; for C and C++, -g",
+        sanitize(module_id)
+    );
+}
+
+/// The status line, and on a run in progress, a note to re-run the command.
+fn print_status(counts: Counts, status: &RunStatus) {
+    eprintln!(
+        "{} · {} reached · run {}",
+        count(counts.total, "location"),
+        counts.percent(),
+        status.words()
+    );
+    if !status.is_terminal() {
+        eprintln!("the run is in progress, so re-run the command later for more coverage");
+    }
+}
+
+/// Write each module's locations to stdout as LCOV. A module whose
+/// locations have no file and line has no record: a note on stderr says
+/// that it lacks debug info, or a catalog, which names its functions.
+async fn write_lcov(
+    modules: impl Stream<Item = Result<Vec<Location>>>,
+    status: &RunStatus,
+) -> Result<()> {
+    let mut modules = pin!(modules);
+    let mut counts = Counts::default();
+    while let Some(locations) = modules.try_next().await? {
+        let mut out = BufWriter::new(crate::stdio::stdout().lock());
+        let placed = lcov::write_module(&mut out, &locations)?;
+        out.flush()?;
+        counts = counts + Counts::from(locations.as_slice());
+        if placed {
+            continue;
+        }
+        let module_id = &locations[0].module_id;
+        if locations.iter().any(|location| location.function.is_some()) {
+            note_without_positions(module_id);
+        } else {
+            eprintln!(
+                "module {} has no symbol catalog, so it has no LCOV record",
+                sanitize(module_id)
+            );
+        }
+    }
+    print_status(counts, status);
+    Ok(())
+}
+
 /// The rows of the run's coverage totals, down to `rollup`, by module ID,
 /// each module in the order of its row: a request for each module ID, or
 /// `None` for every module.
@@ -835,6 +923,7 @@ pub(super) async fn cmd_runs_coverage(
         run_id,
         module_ids,
         rollup,
+        lcov,
     } = args;
     let run_id = run_id.as_str();
     api::ensure_coverage_supported(run_id)?;
@@ -851,15 +940,12 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
+    if lcov {
+        return write_lcov(module_locations(api, run_id, requests), &run.status).await;
+    }
     let mut rows = summary_rows(api, run_id, &requests, rollup).await?;
     let modules = if rollup == CoverageRollup::None {
-        let locations = stream::iter(requests)
-            .then(|module_id| async move {
-                Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
-            })
-            .try_flatten()
-            .and_then(|line| future::ready(parse_location(line)));
-        by_module(locations)
+        module_locations(api, run_id, requests)
             .and_then(move |locations| {
                 let module_id = locations[0].module_id.clone();
                 let count = locations.len();
@@ -918,21 +1004,9 @@ pub(super) async fn cmd_runs_coverage(
     }
 
     for module_id in without_positions {
-        eprintln!(
-            "module {} has no source positions, so build it with debug info: \
-             for Rust, debug = 1 or -g; for C and C++, -g",
-            sanitize(&module_id)
-        );
+        note_without_positions(&module_id);
     }
-    eprintln!(
-        "{} · {} reached · run {}",
-        count(counts.total, "location"),
-        counts.percent(),
-        run.status.words()
-    );
-    if !run.status.is_terminal() {
-        eprintln!("the run is in progress, so re-run the command later for more coverage");
-    }
+    print_status(counts, &run.status);
     Ok(())
 }
 

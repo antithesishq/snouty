@@ -18,6 +18,8 @@ snouty runs coverage $R_run_id --module $R_module_id --rollup none
 stdout '    LOCATION +INPUT_HASH +VTIME$'
 snouty --json runs coverage $R_run_id --module $R_module_id --rollup function
 stdout '^\{"module_id":.*"files":\[\{"file":.*"classes":\[\{"class":.*"functions":\['
+snouty runs coverage $R_run_id --module $R_module_id --lcov
+stderr '^\S+ locations? · \d+\.\d% reached · run '
 
 # The rest of this file checks mock data.
 [staging] skip
@@ -103,6 +105,31 @@ stderr '^module 5d1e0b0e4c3f2a1b has no source positions'
 snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'
+
+# --lcov reads only the locations, and writes a record for each file: its
+# functions, with the class if any, then its lines, hit when any location
+# on the line was reached.
+snouty --verbose runs coverage run-1 --lcov
+stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
+! stderr '/coverage\?'
+stdout -count=3 '^end_of_record$'
+stdout '^SF:src/main\.rs\nFN:7,<rusthello::Spinner>::spin\nFN:13,rusthello::main\n'
+stdout '^FNDA:1,rusthello::main$'
+stdout '^DA:9,0$'
+stdout '^DA:4,1\nLF:1\nLH:1$'
+stdout '^FN:17,Worker\.Spin$'
+stderr '^6 locations · 66\.7% reached · run completed$'
+
+# --lcov writes no record of a module without source positions.
+snouty runs coverage run-3 --lcov
+! stdout .
+stderr '^module 5d1e0b0e4c3f2a1b has no source positions'
+
+# --lcov is its own output mode, without --json or --rollup.
+! snouty --json runs coverage run-1 --lcov
+stderr '--lcov.* cannot be used with .*--json'
+! snouty runs coverage run-1 --lcov --rollup none
+stderr '--lcov.* cannot be used with .*--rollup'
 
 # A module that changes between the reads of a run in progress fails.
 ! snouty runs coverage run-coverage-changed --rollup none

@@ -1657,6 +1657,7 @@ mod tests {
                     "ANTITHESIS_REPOSITORY",
                     "ANTITHESIS_HTTPS_PROXY",
                     "CONTAINER_ENGINE",
+                    "SNOUTY_CONFIG_DIR",
                     "SNOUTY_SETTINGS_PATH",
                     "SNOUTY_UPDATE_CHANNEL",
                 ]

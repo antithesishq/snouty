@@ -578,6 +578,7 @@ sed '{to_host}' | exec '{helper}' "$@"
             "ANTITHESIS_PASSWORD",
             "ANTITHESIS_HTTPS_PROXY",
             "SNOUTY_SETTINGS_PATH",
+            "SNOUTY_CONFIG_DIR",
             "REGISTRY_AUTH_FILE",
             "DOCKER_AUTH_CONFIG",
         ] {

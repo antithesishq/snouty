@@ -912,6 +912,15 @@ async fn summary_rows(
         .collect())
 }
 
+/// The output mode of `runs coverage`, from the `--json` and `--lcov`
+/// flags, which conflict.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Text,
+    Json,
+    Lcov,
+}
+
 pub(super) async fn cmd_runs_coverage(
     args: RunsCoverageArgs,
     settings: &Settings,
@@ -923,6 +932,11 @@ pub(super) async fn cmd_runs_coverage(
         rollup,
         lcov,
     } = args;
+    let output = match (json, lcov) {
+        (_, true) => Output::Lcov,
+        (true, false) => Output::Json,
+        (false, false) => Output::Text,
+    };
     let run_id = run_id.as_str();
     api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
@@ -938,7 +952,7 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    if lcov {
+    if output == Output::Lcov {
         return write_lcov(module_locations(api, run_id, requests), &run.status).await;
     }
     let mut rows = summary_rows(api, run_id, &requests, rollup).await?;
@@ -978,7 +992,7 @@ pub(super) async fn cmd_runs_coverage(
     let mut without_positions = Vec::new();
     let mut first_module = true;
     while let Some(module) = modules.try_next().await? {
-        if json {
+        if output == Output::Json {
             write_module_json(&module, rollup)?;
             continue;
         }
@@ -997,7 +1011,7 @@ pub(super) async fn cmd_runs_coverage(
         }
         first_module = false;
     }
-    if json {
+    if output == Output::Json {
         return Ok(());
     }
 

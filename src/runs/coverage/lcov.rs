@@ -94,7 +94,9 @@ pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<
         let mut functions: Vec<(String, &Function)> = record
             .functions
             .iter()
-            .map(|(name, function)| (sanitize(name), function))
+            // lcov 1.x ends a name at its first comma, and a demangled name
+            // can hold one, as in `Box<dyn Fn(A, B)>`.
+            .map(|(name, function)| (sanitize(name).replace(',', ";"), function))
             .collect();
         functions.sort_by(|(a, a_fn), (b, b_fn)| (a_fn.first_line, a).cmp(&(b_fn.first_line, b)));
         for (name, function) in &functions {
@@ -213,6 +215,15 @@ mod tests {
             ),
         ]);
         assert!(out.contains("FN:1,A.b\nFNDA:1,A.b\nFNF:1\n"));
+    }
+
+    #[test]
+    fn a_comma_in_a_name_becomes_a_semicolon() {
+        let (out, _) = lcov(&[location(
+            json!({"address": "1", "file": "a.rs", "function": "f<A, B>", "begin_line": 1}),
+            true,
+        )]);
+        assert!(out.contains("FN:1,f<A; B>\nFNDA:1,f<A; B>\n"));
     }
 
     #[test]

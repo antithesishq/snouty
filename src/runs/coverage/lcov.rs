@@ -1,35 +1,55 @@
 //! `runs coverage --lcov`: the run's locations as an LCOV tracefile.
 //!
 //! Each file of a module becomes one record. A location marks the lines
-//! from its `begin_line` to its `end_line`, and a line counts as hit when
-//! the run reached any location on it. A function starts at the first line
-//! of its locations, and counts as hit when the run reached any of them.
-//! The API says only whether the run reached a location, so each hit count
-//! is 0 or 1.
+//! from its `begin_line` to its `end_line`. As in gcov, a line is hit when
+//! the run reached any code on it: a location that begins or ends on the
+//! line, or else the narrowest location that the line is inside. Locations
+//! can nest, such as a JavaScript function and the branches in it, so an
+//! unreached branch's inner lines stay unhit in a reached function. A function starts at the first line of its locations, and counts as
+//! hit when the run reached any of them. The API says only whether the run
+//! reached a location, so each hit count is 0 or 1.
 //!
 //! A location without a file or a line has no place in LCOV, and is left
 //! out. A file in two modules gets a record in each, which LCOV tools merge.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use crate::api::LocationCoverage as Location;
+use crate::render::sanitize;
+
+/// A line strictly inside a location, by the narrowest such location.
+struct Inside {
+    /// The location's number of lines, less one.
+    span: i64,
+    hit: bool,
+}
+
+#[derive(Default)]
+struct Line {
+    /// Whether the run reached a location that begins or ends on the line.
+    edge_hit: bool,
+    inside: Option<Inside>,
+}
+
+impl Line {
+    fn hit(&self) -> bool {
+        self.edge_hit || self.inside.as_ref().is_some_and(|inside| inside.hit)
+    }
+}
+
+struct Function {
+    first_line: i64,
+    hit: bool,
+}
 
 /// The lines and functions of one file.
 #[derive(Default)]
 struct Record<'a> {
-    /// Whether the run reached each line.
-    lines: BTreeMap<i64, bool>,
-    /// The first line of each function, by class and function, and whether
-    /// the run reached it.
-    functions: BTreeMap<(Option<&'a str>, &'a str), (i64, bool)>,
-}
-
-fn function_name(class: Option<&str>, function: &str) -> String {
-    match class {
-        Some(class) => format!("{class}.{function}"),
-        None => function.to_string(),
-    }
+    lines: BTreeMap<i64, Line>,
+    /// By name, with the class, if any, as `Class.method`.
+    functions: BTreeMap<Cow<'a, str>, Function>,
 }
 
 /// Write a record for each file of a module's `locations`. Returns whether
@@ -40,43 +60,59 @@ pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<
         let (Some(file), Some(begin)) = (location.file.as_deref(), location.begin_line) else {
             continue;
         };
-        let reached = location.first_reached.is_some();
+        // DWARF gives line 0 to code that has no source line.
+        if begin < 1 {
+            continue;
+        }
+        let hit = location.first_reached.is_some();
         let end = location.end_line.unwrap_or(begin).max(begin);
+        let span = end - begin;
         let record = records.entry(file).or_default();
-        for line in begin..=end {
-            *record.lines.entry(line).or_default() |= reached;
+        for number in begin..=end {
+            let line = record.lines.entry(number).or_default();
+            if number == begin || number == end {
+                line.edge_hit |= hit;
+            } else if line.inside.as_ref().is_none_or(|inside| span < inside.span) {
+                line.inside = Some(Inside { span, hit });
+            }
         }
         if let Some(function) = location.function.as_deref() {
-            let class = location.class.as_deref().filter(|class| !class.is_empty());
-            let (first, hit) = record
-                .functions
-                .entry((class, function))
-                .or_insert((begin, false));
-            *first = (*first).min(begin);
-            *hit |= reached;
+            let name = match location.class.as_deref() {
+                Some(class) if !class.is_empty() => Cow::Owned(format!("{class}.{function}")),
+                _ => Cow::Borrowed(function),
+            };
+            let function = record.functions.entry(name).or_insert(Function {
+                first_line: begin,
+                hit: false,
+            });
+            function.first_line = function.first_line.min(begin);
+            function.hit |= hit;
         }
     }
     for (file, record) in &records {
-        writeln!(out, "SF:{file}")?;
-        let mut functions: Vec<_> = record
+        writeln!(out, "SF:{}", sanitize(file))?;
+        let mut functions: Vec<(String, &Function)> = record
             .functions
             .iter()
-            .map(|(&(class, function), &(line, hit))| (function_name(class, function), line, hit))
+            .map(|(name, function)| (sanitize(name), function))
             .collect();
-        functions.sort_by(|(a, a_line, _), (b, b_line, _)| (a_line, a).cmp(&(b_line, b)));
-        for (name, line, _) in &functions {
-            writeln!(out, "FN:{line},{name}")?;
+        functions.sort_by(|(a, a_fn), (b, b_fn)| (a_fn.first_line, a).cmp(&(b_fn.first_line, b)));
+        for (name, function) in &functions {
+            writeln!(out, "FN:{},{name}", function.first_line)?;
         }
-        for (name, _, hit) in &functions {
-            writeln!(out, "FNDA:{},{name}", u8::from(*hit))?;
+        for (name, function) in &functions {
+            writeln!(out, "FNDA:{},{name}", u8::from(function.hit))?;
         }
-        let hit_functions = functions.iter().filter(|(_, _, hit)| *hit).count();
+        let hit_functions = functions
+            .iter()
+            .filter(|(_, function)| function.hit)
+            .count();
         writeln!(out, "FNF:{}", functions.len())?;
         writeln!(out, "FNH:{hit_functions}")?;
-        for (line, hit) in &record.lines {
-            writeln!(out, "DA:{line},{}", u8::from(*hit))?;
+        for (number, line) in &record.lines {
+            writeln!(out, "DA:{number},{}", u8::from(line.hit()))?;
         }
-        let hit_lines = record.lines.values().filter(|hit| **hit).count();
+        let hit_lines = record.lines.values().filter(|line| line.hit()).count();
         writeln!(out, "LF:{}", record.lines.len())?;
         writeln!(out, "LH:{hit_lines}")?;
         writeln!(out, "end_of_record")?;
@@ -137,6 +173,46 @@ mod tests {
              FNF:2\nFNH:1\nDA:3,0\nDA:7,1\nDA:8,1\nDA:9,1\nDA:10,0\nLF:5\nLH:3\n\
              end_of_record\n"
         );
+    }
+
+    /// In a reached function, the lines inside an unreached branch are
+    /// unhit, and the branch's first and last lines, which hold code of the
+    /// function too, are hit.
+    #[test]
+    fn a_line_inside_a_location_takes_the_narrowest() {
+        let (out, _) = lcov(&[
+            location(
+                json!({"address": "1", "file": "w.js", "function": "f",
+                       "begin_line": 3, "end_line": 8}),
+                true,
+            ),
+            location(
+                json!({"address": "2", "file": "w.js", "function": "f",
+                       "begin_line": 4, "end_line": 6}),
+                false,
+            ),
+        ]);
+        assert!(out.contains("DA:3,1\nDA:4,1\nDA:5,0\nDA:6,1\nDA:7,1\nDA:8,1\nLF:6\nLH:5\n"));
+    }
+
+    #[test]
+    fn names_with_one_spelling_are_one_function() {
+        let (out, _) = lcov(&[
+            location(
+                json!({"address": "1", "file": "a.py", "function": "b", "class": "A",
+                       "begin_line": 1}),
+                true,
+            ),
+            location(
+                json!({"address": "2", "file": "a.py", "function": "A.b", "begin_line": 2}),
+                false,
+            ),
+            location(
+                json!({"address": "3", "file": "a.py", "function": "c\nSF:x", "begin_line": 0}),
+                true,
+            ),
+        ]);
+        assert!(out.contains("FN:1,A.b\nFNDA:1,A.b\nFNF:1\n"));
     }
 
     #[test]

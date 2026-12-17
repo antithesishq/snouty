@@ -668,7 +668,6 @@ fn subdirs<const N: usize>(dir: &TempDir, names: [&str; N]) -> [PathBuf; N] {
     })
 }
 
-/// A `k8s_config` in `work` that holds one manifest.
 fn write_k8s_config(work: &Path) {
     let manifests = work.join("k8s_config/manifests");
     std::fs::create_dir_all(&manifests).unwrap();
@@ -681,7 +680,7 @@ fn write_k8s_config(work: &Path) {
 /// helper. `$elsewhere` is an empty directory.
 const WRAPPERS: &[(&str, &str)] = &[
     ("none", ""),
-    // The Nix wrapper of podman that a user reported.
+    // The Nix wrapper of podman does this.
     (
         "its own XDG_CONFIG_HOME",
         r#"export XDG_CONFIG_HOME="$elsewhere""#,
@@ -703,9 +702,8 @@ const WRAPPERS: &[(&str, &str)] = &[
 /// relative `--settings` file and the global settings dir, and the API key
 /// from `credentials.toml` in that dir.
 ///
-/// The fake podman reads the `credHelpers` entry of the auth file and runs the
-/// helper as podman does: `docker-credential-snouty get` from `PATH`, with
-/// the registry host on stdin.
+/// The fake podman runs the helper as podman does: `docker-credential-snouty
+/// get` from `PATH`, with the registry host on stdin.
 #[test]
 fn the_podman_helper_finds_the_launch_settings_through_a_wrapper() {
     for (name, wrapper) in WRAPPERS {

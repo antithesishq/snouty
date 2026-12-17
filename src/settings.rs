@@ -25,10 +25,8 @@ pub use choice::{ContainerEngine, UpdateChannel};
 pub use show::cmd_settings_show;
 
 pub const SNOUTY_SETTINGS_PATH_VAR_NAME: &str = "SNOUTY_SETTINGS_PATH";
-/// The global settings directory, which `snouty launch` passes to the
-/// credential helper that podman runs. A wrapper of podman, such as one from
-/// Nix, can set its own `XDG_CONFIG_HOME`, which the helper would read in
-/// place of the directory of the launch.
+/// Overrides the global settings directory. `snouty launch` sets it for the
+/// podman credential helper.
 pub const SNOUTY_CONFIG_DIR_VAR_NAME: &str = "SNOUTY_CONFIG_DIR";
 pub const ANTITHESIS_TENANT_VAR_NAME: &str = "ANTITHESIS_TENANT";
 pub const ANTITHESIS_REGISTRY_VAR_NAME: &str = "ANTITHESIS_REGISTRY";
@@ -74,7 +72,7 @@ fn xdg_base(xdg_dir: Option<String>, home: Option<String>, home_subdir: &str) ->
 }
 
 /// Directory holding the global settings file: `$SNOUTY_CONFIG_DIR`, else
-/// `$XDG_CONFIG_HOME/snouty`, falling back to `$HOME/.config/snouty`. `None`
+/// `$XDG_CONFIG_HOME/snouty`, else `$HOME/.config/snouty`. `None`
 /// only when none of them is set (e.g. Windows).
 pub fn global_settings_dir() -> Option<PathBuf> {
     env::var(SNOUTY_CONFIG_DIR_VAR_NAME)

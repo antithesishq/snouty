@@ -66,10 +66,10 @@ impl std::fmt::Display for Architecture {
 
 /// The tenant registry credential that `snouty launch` presents when it
 /// pushes: [`registry::USERNAME`] and `secret`, for `registry`.
-/// `settings_path` is the absolute path of the settings file that the launch
-/// names. A `docker-credential-snouty` that the engine runs gets it in its
-/// environment, so that it resolves the settings of the launch, also from
-/// another working directory.
+/// `settings_path` is the absolute path of the settings file of the launch. A
+/// `docker-credential-snouty` that the engine runs gets it in its
+/// environment, so the helper resolves the launch settings from any working
+/// directory.
 pub struct TenantRegistryAuth {
     pub registry: Registry,
     pub secret: String,
@@ -723,9 +723,8 @@ const PATH_ENV: &str = "PATH";
 /// gets an auth file that sends it to the credential helper [`HELPER_NAME`],
 /// which writes the secret to a pipe, and a `PATH` with `config_dir` first,
 /// after a link of the helper to snouty there. The helper also gets
-/// `config_dir` in [`SNOUTY_CONFIG_DIR_VAR_NAME`], so that it reads the
-/// settings and the credential of the launch when a wrapper of podman sets
-/// its own `XDG_CONFIG_HOME`. `config_dir` already holds the
+/// `config_dir` in [`SNOUTY_CONFIG_DIR_VAR_NAME`], because a wrapper of
+/// podman can set its own `XDG_CONFIG_HOME`. `config_dir` already holds the
 /// credentials, so a user who can write it can already read them, and a link
 /// there gives no new trust to anyone. The `PATH` entry is absolute because
 /// podman does not run a helper that it finds through a relative entry, such
@@ -1506,9 +1505,9 @@ esac
     /// On the push and the manifest round trip to the tenant registry, podman
     /// gets an auth file that sends it to the snouty credential helper, finds
     /// the helper, a link to snouty in the config dir, first on its `PATH`,
-    /// and gets the settings flag and the config dir of the launch. Neither file holds the
-    /// secret, and the link replaces a stale link of a past launch. The auth
-    /// file goes away with the runtime. Other round trips get none of this.
+    /// and gets the settings file and the config dir of the launch. Neither
+    /// file holds the secret, and the link replaces a stale link of a past
+    /// launch. The auth file goes away with the runtime. Other round trips get none of this.
     #[test]
     fn podman_gets_the_credential_from_the_snouty_helper() {
         let dir = tempfile::tempdir().unwrap();

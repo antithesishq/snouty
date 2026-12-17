@@ -325,6 +325,11 @@ pub enum Commands {
         /// Login saves it as the base_url setting
         #[arg(long, value_parser = crate::settings::parse_base_url)]
         base_url: Option<url::Url>,
+
+        /// Sign in with single sign-on (OAuth) without the credential menu,
+        /// also without a terminal
+        #[arg(long)]
+        oauth: bool,
     },
 
     /// Give Docker or Podman the credential for the tenant's container registry

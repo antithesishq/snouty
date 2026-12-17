@@ -689,60 +689,17 @@ fn verbose_logs_why_the_oauth_probe_failed() {
 #[cfg(target_os = "linux")]
 #[test]
 fn verbose_logs_the_oauth_requests_without_secrets() {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-
     use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
-    use serde_json::{Value, json};
     use snouty::testutils::fake_secrets::{
         FAKE_ACCESS_TOKEN_A, FAKE_OAUTH_CODE, FAKE_OAUTH_FLOW_TOKEN, FAKE_REFRESH_TOKEN_A,
     };
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // wiremock serves from its own thread. The runtime only mounts the mocks
-    // and reads the received requests.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a tokio runtime");
-    let tenant = rt.block_on(async {
-        let tenant = MockServer::start().await;
-        for (verb, route, body) in [
-            (
-                "GET",
-                "/auth/cli/config",
-                json!({"port_strategy": "ephemeral"}),
-            ),
-            (
-                "POST",
-                "/auth/cli/login",
-                json!({"location": "https://idp.example.com/authorize"}),
-            ),
-            (
-                "POST",
-                "/auth/cli/token",
-                json!({"antithesis_token": FAKE_ACCESS_TOKEN_A, "refresh_token": FAKE_REFRESH_TOKEN_A}),
-            ),
-            (
-                "GET",
-                "/api/version",
-                json!({"latest_api_version": "v1", "release_version": "67.0"}),
-            ),
-            (
-                "GET",
-                "/api/v0/registry",
-                serde_json::from_str::<Value>(REGISTRY).expect("parse REGISTRY"),
-            ),
-        ] {
-            Mock::given(method(verb))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                .mount(&tenant)
-                .await;
-        }
-        tenant
-    });
+    let tenant =
+        support::start_oauth_tenant(&rt, serde_json::from_str(REGISTRY).expect("parse REGISTRY"));
     let received = |route: &str| {
         rt.block_on(tenant.received_requests())
             .expect("wiremock records requests")
@@ -768,25 +725,7 @@ fn verbose_logs_the_oauth_requests_without_secrets() {
     // wiremock records a request before it answers, so the login request is
     // readable once "< 200 OK" shows.
     stderr += &expect(&mut session, "< 200 OK");
-    let login: Value = received("/auth/cli/login")
-        .expect("a login request")
-        .body_json()
-        .expect("a JSON login body");
-    let port = login["port"]
-        .as_u64()
-        .and_then(|port| u16::try_from(port).ok())
-        .expect("a port number");
-
-    let mut callback = TcpStream::connect(("127.0.0.1", port)).expect("reach the callback");
-    write!(
-        callback,
-        "GET /callback?code={FAKE_OAUTH_CODE}&state={FAKE_OAUTH_FLOW_TOKEN} HTTP/1.1\r\n\
-         Host: localhost\r\nConnection: close\r\n\r\n"
-    )
-    .expect("send the callback");
-    // snouty can exit before it writes the whole result page, so the page
-    // itself is not checked.
-    let _ = callback.read_to_end(&mut Vec::new());
+    let login = support::complete_oauth_callback(&rt, &tenant);
 
     let rest = Expect::expect(&mut session, expectrl::Eof).expect("read the PTY to its end");
     stderr += &String::from_utf8_lossy(rest.as_bytes());

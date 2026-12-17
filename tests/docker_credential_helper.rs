@@ -416,23 +416,21 @@ fn launch_pushes_with_the_registry_auth(runtime: &dyn snouty::container::Contain
         cred_helpers_config,
         engine_cred_helpers_config,
         empty_config,
-    ] = [
-        "work",
-        "wrap-bin",
-        "rewrite-bin",
-        "docker-helper-bin",
-        "tmp",
-        "xdg-config",
-        "wrapper-config",
-        "cred-helpers-config",
-        "engine-cred-helpers-config",
-        "empty-config",
-    ]
-    .map(|name| {
-        let path = dir.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        path
-    });
+    ] = subdirs(
+        &dir,
+        [
+            "work",
+            "wrap-bin",
+            "rewrite-bin",
+            "docker-helper-bin",
+            "tmp",
+            "xdg-config",
+            "wrapper-config",
+            "cred-helpers-config",
+            "engine-cred-helpers-config",
+            "empty-config",
+        ],
+    );
     std::fs::write(
         cred_helpers_config.join("config.json"),
         serde_json::json!({"credHelpers": {TENANT_HOST: "snouty"}}).to_string(),
@@ -447,9 +445,7 @@ fn launch_pushes_with_the_registry_auth(runtime: &dyn snouty::container::Contain
             }
         }
     }
-    let manifests = work.join("k8s_config/manifests");
-    std::fs::create_dir_all(&manifests).unwrap();
-    std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
+    write_k8s_config(&work);
     let repo = snouty::testutils::unique_image_prefix(&format!("launch-auth-{engine}"));
     std::fs::create_dir(xdg_config.join("snouty")).unwrap();
     std::fs::write(
@@ -663,37 +659,42 @@ fn docker_reads_auth_config(docker: &Path) -> bool {
     version >= semver::Version::new(28, 3, 0)
 }
 
-/// How a wrapper of podman changes the environment of podman, and so of the
-/// credential helper that podman runs, after `snouty launch` starts podman.
-struct Wrapper {
-    name: &'static str,
-    /// Shell lines that the fake podman runs before it runs the helper.
-    /// `{elsewhere}` is an empty directory.
-    script: &'static str,
+/// A new directory in `dir` for each of `names`.
+fn subdirs<const N: usize>(dir: &TempDir, names: [&str; N]) -> [PathBuf; N] {
+    names.map(|name| {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    })
 }
 
-const WRAPPERS: &[Wrapper] = &[
-    Wrapper {
-        name: "none",
-        script: "",
-    },
+/// A `k8s_config` in `work` that holds one manifest.
+fn write_k8s_config(work: &Path) {
+    let manifests = work.join("k8s_config/manifests");
+    std::fs::create_dir_all(&manifests).unwrap();
+    std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
+}
+
+/// How a wrapper of podman changes the environment of podman, and so of the
+/// credential helper that podman runs, after `snouty launch` starts podman:
+/// a name, and the shell lines that the fake podman runs before it runs the
+/// helper. `$elsewhere` is an empty directory.
+const WRAPPERS: &[(&str, &str)] = &[
+    ("none", ""),
     // The Nix wrapper of podman that a user reported.
-    Wrapper {
-        name: "its own XDG_CONFIG_HOME",
-        script: "export XDG_CONFIG_HOME='{elsewhere}'",
-    },
-    Wrapper {
-        name: "its own HOME, and no XDG_CONFIG_HOME",
-        script: "unset XDG_CONFIG_HOME; export HOME='{elsewhere}'",
-    },
-    Wrapper {
-        name: "its own XDG_CONFIG_HOME and HOME",
-        script: "export XDG_CONFIG_HOME='{elsewhere}' HOME='{elsewhere}'",
-    },
-    Wrapper {
-        name: "another working directory",
-        script: "cd '{elsewhere}'",
-    },
+    (
+        "its own XDG_CONFIG_HOME",
+        r#"export XDG_CONFIG_HOME="$elsewhere""#,
+    ),
+    (
+        "its own HOME, and no XDG_CONFIG_HOME",
+        r#"unset XDG_CONFIG_HOME; export HOME="$elsewhere""#,
+    ),
+    (
+        "its own XDG_CONFIG_HOME and HOME",
+        r#"export XDG_CONFIG_HOME="$elsewhere" HOME="$elsewhere""#,
+    ),
+    ("another working directory", r#"cd "$elsewhere""#),
 ];
 
 /// The podman credential helper of `snouty launch` finds the settings and the
@@ -707,18 +708,14 @@ const WRAPPERS: &[Wrapper] = &[
 /// the registry host on stdin.
 #[test]
 fn the_podman_helper_finds_the_launch_settings_through_a_wrapper() {
-    for wrapper in WRAPPERS {
+    for (name, wrapper) in WRAPPERS {
         let dir = TempDir::new().unwrap();
         let [work, bin, home, xdg_config, elsewhere] =
-            ["work", "bin", "home", "xdg-config", "elsewhere"].map(|name| {
-                let path = dir.path().join(name);
-                std::fs::create_dir(&path).unwrap();
-                path
-            });
+            subdirs(&dir, ["work", "bin", "home", "xdg-config", "elsewhere"]);
         std::fs::create_dir(xdg_config.join("snouty")).unwrap();
         std::fs::write(
             xdg_config.join("snouty/credentials.toml"),
-            format!("[default]\ntype = \"ApiKey\"\napi_key = \"{FAKE_API_KEY_A}\"\n"),
+            snouty::testutils::api_key_credentials(FAKE_API_KEY_A),
         )
         .unwrap();
         std::fs::write(
@@ -726,9 +723,7 @@ fn the_podman_helper_finds_the_launch_settings_through_a_wrapper() {
             format!("tenant = \"acme\"\nregistry = \"{TENANT_HOST}/app\"\n"),
         )
         .unwrap();
-        let manifests = work.join("k8s_config/manifests");
-        std::fs::create_dir_all(&manifests).unwrap();
-        std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
+        write_k8s_config(&work);
         let credential = dir.path().join("credential");
         snouty::testutils::write_script(
             &bin.join("podman"),
@@ -738,6 +733,7 @@ fn the_podman_helper_finds_the_launch_settings_through_a_wrapper() {
   push) ;;
   *) exit;;
 esac
+elsewhere='{elsewhere}'
 {wrapper}
 for arg; do
   case "$arg" in --digestfile=*) digestfile=${{arg#--digestfile=}};; *) ref=$arg;; esac
@@ -749,9 +745,7 @@ else
   cat '{credential}' >&2; exit 125
 fi
 "#,
-                wrapper = wrapper
-                    .script
-                    .replace("{elsewhere}", &elsewhere.display().to_string()),
+                elsewhere = elsewhere.display(),
                 credential = credential.display(),
             ),
         );
@@ -786,16 +780,14 @@ fi
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("Config image pushed successfully"),
-            "a wrapper that sets {}:\n{stderr}",
-            wrapper.name
+            "a wrapper that sets {name}:\n{stderr}"
         );
         assert_eq!(
             std::fs::read_to_string(&credential).unwrap(),
             format!(
                 "{{\"ServerURL\":\"{TENANT_HOST}\",\"Username\":\"snouty-token\",\"Secret\":\"{FAKE_API_KEY_A}\"}}\n"
             ),
-            "a wrapper that sets {}",
-            wrapper.name
+            "a wrapper that sets {name}"
         );
     }
 }

@@ -344,6 +344,15 @@ impl Settings {
         &self.files
     }
 
+    /// The absolute path of the settings file that `--settings` or
+    /// `SNOUTY_SETTINGS_PATH` names, if any.
+    pub fn explicit_file(&self) -> Option<&Path> {
+        self.files
+            .iter()
+            .find(|file| file.kind == KnownPathKind::Explicit)
+            .map(|file| file.path.as_path())
+    }
+
     /// The settings that the global settings file alone gives, without the
     /// environment variables and the file that the user names: the values
     /// that `snouty login` writes.

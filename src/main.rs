@@ -1,5 +1,5 @@
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use clap::CommandFactory;
@@ -116,10 +116,10 @@ async fn run(cli: Cli) -> Result<()> {
             registry,
             base_url,
         } => cmd_login(tenant, registry, base_url, &settings?, output).await,
-        Commands::Launch(args) => cmd_launch(args, &settings?, settings_path, output).await,
+        Commands::Launch(args) => cmd_launch(args, &settings?, output).await,
         Commands::Run(args) => {
             eprintln!("warning: `snouty run` is deprecated, use `snouty launch` instead");
-            cmd_launch(args, &settings?, settings_path, output).await
+            cmd_launch(args, &settings?, output).await
         }
         Commands::Runs { command } => snouty::runs::cmd_runs(command, &settings?, output).await,
         Commands::Debug(args) => {
@@ -180,11 +180,9 @@ fn suppress_broken_pipe(result: Result<()>) -> Result<()> {
     }
 }
 
-/// `settings_path` is the `--settings` flag, which `settings` resolved.
 async fn cmd_launch(
     args: LaunchArgs,
     settings: &Settings,
-    settings_path: Option<PathBuf>,
     OutputOptions { json, verbose }: OutputOptions,
 ) -> Result<()> {
     let launcher = match args.webhook {
@@ -303,7 +301,7 @@ async fn cmd_launch(
             rt.use_tenant_registry_auth(container::TenantRegistryAuth {
                 registry: registry.clone(),
                 secret: snouty::registry::secret(&api).await?,
-                settings_path,
+                settings_path: settings.explicit_file().map(Path::to_path_buf),
             });
         }
 

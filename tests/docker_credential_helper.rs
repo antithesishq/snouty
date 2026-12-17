@@ -662,3 +662,140 @@ fn docker_reads_auth_config(docker: &Path) -> bool {
         .unwrap_or_else(|err| panic!("Docker client version {version:?}: {err}"));
     version >= semver::Version::new(28, 3, 0)
 }
+
+/// How a wrapper of podman changes the environment of podman, and so of the
+/// credential helper that podman runs, after `snouty launch` starts podman.
+struct Wrapper {
+    name: &'static str,
+    /// Shell lines that the fake podman runs before it runs the helper.
+    /// `{elsewhere}` is an empty directory.
+    script: &'static str,
+}
+
+const WRAPPERS: &[Wrapper] = &[
+    Wrapper {
+        name: "none",
+        script: "",
+    },
+    // The Nix wrapper of podman that a user reported.
+    Wrapper {
+        name: "its own XDG_CONFIG_HOME",
+        script: "export XDG_CONFIG_HOME='{elsewhere}'",
+    },
+    Wrapper {
+        name: "its own HOME, and no XDG_CONFIG_HOME",
+        script: "unset XDG_CONFIG_HOME; export HOME='{elsewhere}'",
+    },
+    Wrapper {
+        name: "its own XDG_CONFIG_HOME and HOME",
+        script: "export XDG_CONFIG_HOME='{elsewhere}' HOME='{elsewhere}'",
+    },
+    Wrapper {
+        name: "another working directory",
+        script: "cd '{elsewhere}'",
+    },
+];
+
+/// The podman credential helper of `snouty launch` finds the settings and the
+/// stored credential of the launch, whatever a wrapper of podman does to the
+/// environment and the working directory of podman. The settings come from a
+/// relative `--settings` file and the global settings dir, and the API key
+/// from `credentials.toml` in that dir.
+///
+/// The fake podman reads the `credHelpers` entry of the auth file and runs the
+/// helper as podman does: `docker-credential-snouty get` from `PATH`, with
+/// the registry host on stdin.
+#[test]
+fn the_podman_helper_finds_the_launch_settings_through_a_wrapper() {
+    for wrapper in WRAPPERS {
+        let dir = TempDir::new().unwrap();
+        let [work, bin, home, xdg_config, elsewhere] =
+            ["work", "bin", "home", "xdg-config", "elsewhere"].map(|name| {
+                let path = dir.path().join(name);
+                std::fs::create_dir(&path).unwrap();
+                path
+            });
+        std::fs::create_dir(xdg_config.join("snouty")).unwrap();
+        std::fs::write(
+            xdg_config.join("snouty/credentials.toml"),
+            format!("[default]\ntype = \"ApiKey\"\napi_key = \"{FAKE_API_KEY_A}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            work.join("launch.toml"),
+            format!("tenant = \"acme\"\nregistry = \"{TENANT_HOST}/app\"\n"),
+        )
+        .unwrap();
+        let manifests = work.join("k8s_config/manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        std::fs::write(manifests.join("ns.yaml"), "kind: Namespace\n").unwrap();
+        let credential = dir.path().join("credential");
+        snouty::testutils::write_script(
+            &bin.join("podman"),
+            &format!(
+                r#"case "$1" in
+  --version) echo 'podman version 5.0.0'; exit;;
+  push) ;;
+  *) exit;;
+esac
+{wrapper}
+for arg; do
+  case "$arg" in --digestfile=*) digestfile=${{arg#--digestfile=}};; *) ref=$arg;; esac
+done
+grep -qF '"{TENANT_HOST}":"{CRED_HELPER}"' "$REGISTRY_AUTH_FILE" || exit 1
+if printf '%s' "${{ref%%/*}}" | {HELPER_NAME} get > '{credential}'; then
+  printf sha256:pushed > "$digestfile"
+else
+  cat '{credential}' >&2; exit 125
+fi
+"#,
+                wrapper = wrapper
+                    .script
+                    .replace("{elsewhere}", &elsewhere.display().to_string()),
+                credential = credential.display(),
+            ),
+        );
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let output = std::process::Command::new(SNOUTY)
+            .current_dir(&work)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("TMPDIR", dir.path())
+            .env("SNOUTY_DISABLE_KEYCHAIN_CREDENTIAL_STORAGE", "1")
+            .env("SNOUTY_CONTAINER_ENGINE", "podman")
+            // Nothing answers there, so the launch fails after the push.
+            .env("ANTITHESIS_BASE_URL", "http://127.0.0.1:9")
+            .args([
+                "--settings",
+                "launch.toml",
+                "launch",
+                "--launcher",
+                "basic_k8s_test",
+                "-c",
+                "k8s_config",
+                "--duration",
+                "30",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Config image pushed successfully"),
+            "a wrapper that sets {}:\n{stderr}",
+            wrapper.name
+        );
+        assert_eq!(
+            std::fs::read_to_string(&credential).unwrap(),
+            format!(
+                "{{\"ServerURL\":\"{TENANT_HOST}\",\"Username\":\"snouty-token\",\"Secret\":\"{FAKE_API_KEY_A}\"}}\n"
+            ),
+            "a wrapper that sets {}",
+            wrapper.name
+        );
+    }
+}

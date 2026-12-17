@@ -66,9 +66,10 @@ impl std::fmt::Display for Architecture {
 
 /// The tenant registry credential that `snouty launch` presents when it
 /// pushes: [`registry::USERNAME`] and `secret`, for `registry`.
-/// `settings_path` is the `--settings` flag of the launch. A
-/// `docker-credential-snouty` that the engine runs gets it in its
-/// environment, so that it resolves the settings of the launch.
+/// `settings_path` is the absolute path of the settings file that the launch
+/// names. A `docker-credential-snouty` that the engine runs gets it in its
+/// environment, so that it resolves the settings of the launch, also from
+/// another working directory.
 pub struct TenantRegistryAuth {
     pub registry: Registry,
     pub secret: String,
@@ -88,7 +89,7 @@ struct TenantRegistryEnv {
 }
 
 impl TenantRegistryEnv {
-    /// `env`, plus the registry and the `--settings` flag of `auth`. The
+    /// `env`, plus the registry and the settings file of `auth`. The
     /// helper needs the registry because no setting names the registry that
     /// the tenant reports.
     fn new(

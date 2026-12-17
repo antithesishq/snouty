@@ -104,6 +104,11 @@ snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'
 
+# A module that changes between the reads of a run in progress fails.
+! snouty runs coverage run-coverage-changed --rollup none
+stderr 'module go-20e55e2f1623 changed while snouty read the coverage of run run-coverage-changed'
+stderr 'run the command again'
+
 # A Stream_Error line fails the command, from the totals or the locations.
 ! snouty --json runs coverage run-stream-error
 stderr 'the server reported an error mid-stream: mock stream failure'

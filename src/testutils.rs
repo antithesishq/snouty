@@ -1267,12 +1267,17 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
     ("run-stream-error", "in_progress", Some("Ready")),
     ("run-stream-cut", "in_progress", Some("Ready")),
     (MOCK_OLD_RELEASE_RUN, "in_progress", None),
+    (MOCK_COVERAGE_CHANGED_RUN, "in_progress", Some("Ready")),
 ];
 
 /// An in-progress run from a release before `MIN_SEARCH_RELEASE`, whose
 /// events search answers 404 and whose run status stream answers 409. A run
 /// from before release 64.0 has no sub-status, so it is ready.
 pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
+
+/// A run in progress with the locations of run-1, whose coverage totals lack
+/// the Go module, as if it loaded between the two reads.
+const MOCK_COVERAGE_CHANGED_RUN: &str = "run-coverage-changed";
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {
     if let Some(&(_, status, sub_status)) =
@@ -1477,7 +1482,7 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
             location
         })
         .collect()
-    } else if !mock_run_known(run_id) {
+    } else if !mock_run_known(run_id) && run_id != MOCK_COVERAGE_CHANGED_RUN {
         return mock_run_not_found(run_id);
     } else {
         vec![
@@ -1646,6 +1651,7 @@ fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
     let lines: Vec<String> = mock_coverage_totals(&locations)
         .into_iter()
         .filter(|row| kinds.is_empty() || kinds.iter().any(|kind| row["kind"] == kind.as_str()))
+        .filter(|row| run_id != MOCK_COVERAGE_CHANGED_RUN || row["module_id"] != "go-20e55e2f1623")
         .chain(errors)
         .map(|row| row.to_string() + "\n")
         .collect();

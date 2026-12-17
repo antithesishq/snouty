@@ -23,6 +23,7 @@ use std::iter::Sum;
 use std::ops::{Add, Sub};
 use std::pin::pin;
 
+use color_eyre::Section;
 use color_eyre::eyre::{Report, Result, eyre};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
@@ -37,6 +38,7 @@ use crate::api::{
     CoverageSummaryModule, FirstReached, GetRunCoverageKindItem, LocationCoverage as Location,
 };
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
+use crate::error::user_error;
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
@@ -320,7 +322,8 @@ impl Module {
     ///
     /// Each of `locations`, the module's for `--rollup none` or else none,
     /// goes to the function row of its file, class and function, or else to
-    /// the function with no name of its file.
+    /// the function with no name of its file. A location with neither is
+    /// left out.
     fn new(rows: ModuleRows, locations: Vec<Location>) -> Self {
         let ModuleRows {
             module,
@@ -848,10 +851,21 @@ pub(super) async fn cmd_runs_coverage(
         by_module(locations)
             .and_then(move |locations| {
                 let module_id = locations[0].module_id.clone();
+                let count = locations.len();
+                // On a run in progress, a module can load, or gain a
+                // function, between the read of the totals and of its
+                // locations.
                 let module = rows
                     .swap_remove(&module_id)
                     .map(|rows| Module::new(rows, locations))
-                    .ok_or_else(|| eyre!("no coverage totals for module {module_id}"));
+                    .filter(|module| module.locations().count() == count)
+                    .ok_or_else(|| {
+                        user_error(format!(
+                            "module {} changed while snouty read the coverage of run {run_id}",
+                            sanitize(&module_id)
+                        ))
+                        .suggestion("run the command again")
+                    });
                 future::ready(module)
             })
             .left_stream()

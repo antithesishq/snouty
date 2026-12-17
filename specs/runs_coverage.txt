@@ -1,6 +1,7 @@
 # snouty runs coverage
 #
-# runs coverage reads the run's coverage totals or its locations.
+# runs coverage reads the run's coverage totals, and with --rollup none its
+# locations.
 
 # A small module with a reached location shows a tree.
 mock-runs-server
@@ -52,6 +53,7 @@ stdout -literal '100.0%  1/1             ┗━━ Spin'
 # By location: a table under each function. Two locations at one place are
 # two rows, and an unreached one has a `-` for its moment.
 snouty --verbose runs coverage run-1 --rollup none
+stderr '^> GET .*/api/v0/runs/run-1/coverage\?kind=module&kind=file&kind=function$'
 stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
 stdout '┃   ┃       LOCATION +INPUT_HASH +VTIME$'
 stdout '┃   ┃       13:5 +-3625518438076122494 +12\.84610243188217$'
@@ -102,29 +104,14 @@ snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'
 
-# A run without coverage totals shows the tree from its locations.
-snouty --verbose runs coverage 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6
-stdout -literal ' 60.0%  3/5     module d85d838a38496ad7233432355829abc7d2333c33  rusthello  native'
-stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
-stderr '^> GET .*/coverage/locations$'
-! stderr '/coverage\?'
-
-# A tenant without coverage totals shows the tree from the locations.
-snouty --verbose runs coverage 8a1f3c5e7b9d2046e8c1a3f5b7d9e0c2-68-1
-stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
-stderr -count=1 '^> GET .*/coverage\?kind=module&kind=file$'
-stderr '^> GET .*/coverage/locations$'
-
 # A Stream_Error line fails the command, from the totals or the locations.
 ! snouty --json runs coverage run-stream-error
 stderr 'the server reported an error mid-stream: mock stream failure'
 ! snouty --json runs coverage run-stream-error --rollup none
 stderr 'the server reported an error mid-stream: mock stream failure'
 
-# A run without coverage says so.
-! snouty runs coverage 0df9ac1f5155c14f88ea41f5ad503e07-61-1
-stderr 'has no coverage locations'
-stderr 'release 67\.6 or later'
-
-! snouty runs coverage no-such-run
-stderr 'run not found: no-such-run'
+# A run from before coverage fails before any request.
+! snouty --verbose runs coverage 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6
+stderr 'run 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6 has no coverage'
+stderr 'release 68\.1 or later'
+! stderr '> GET'

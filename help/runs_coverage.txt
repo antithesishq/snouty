@@ -1,4 +1,4 @@
-Show which instrumented code of a run it reached, as a tree of modules, files, classes and functions. Use it to find code that the run never reached, and the moment where it first reached a location. Runs created before release 67.6 have no coverage.
+Show which instrumented code of a run it reached, as a tree of modules, files, classes and functions. Use it to find code that the run never reached, and the moment where it first reached a location. Runs created before release 68.1 have no coverage.
 
 Each line starts with the share of the locations under it that the run reached, and the reached and total counts: `66.7%  2/3`.
 

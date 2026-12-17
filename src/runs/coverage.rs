@@ -1,12 +1,11 @@
 //! `runs coverage`: the run's coverage, as a tree for each module of files,
 //! classes, functions and locations.
 //!
-//! Down to functions, the tree comes from the run's coverage totals. The rows
-//! arrive in no order, so the command reads all of them before it prints.
-//! With `--rollup none`, for a run created before
-//! [`MIN_COVERAGE_SUMMARY_RELEASE`], or on a tenant without the totals, the
-//! tree comes from the locations. They
-//! arrive by module, and each module prints before the next one is read.
+//! The tree comes from the run's coverage totals: a row for each module, file
+//! and function. The rows arrive in no order, so the command reads all of
+//! them before it prints. With `--rollup none`, each location then hangs
+//! under its function. The locations arrive by module, and each module
+//! prints before the next one is read.
 //!
 //! Each module becomes a [`Module`] tree, then prints as text through
 //! [`tree::render`] or as one JSON line.
@@ -24,7 +23,6 @@ use std::iter::Sum;
 use std::ops::{Add, Sub};
 use std::pin::pin;
 
-use color_eyre::Section;
 use color_eyre::eyre::{Report, Result, eyre};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
@@ -35,12 +33,10 @@ use serde_json::Value;
 
 use crate::OutputOptions;
 use crate::api::{
-    self, AntithesisApi, CoverageCounts, CoverageModule, CoverageSummaryFile,
-    CoverageSummaryFunction, CoverageSummaryModule, FirstReached, GetRunCoverageKindItem,
-    LocationCoverage as Location, MIN_COVERAGE_RELEASE, MIN_COVERAGE_SUMMARY_RELEASE, RunDetail,
+    self, AntithesisApi, CoverageCounts, CoverageSummaryFile, CoverageSummaryFunction,
+    CoverageSummaryModule, FirstReached, GetRunCoverageKindItem, LocationCoverage as Location,
 };
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
-use crate::error::{api_error_status, user_error};
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
@@ -86,17 +82,6 @@ struct Counts {
 }
 
 impl Counts {
-    fn of(locations: &[Location]) -> Self {
-        let reached = locations
-            .iter()
-            .filter(|location| location.first_reached.is_some())
-            .count();
-        Self {
-            reached: reached as u64,
-            total: locations.len() as u64,
-        }
-    }
-
     /// `66.7%`, or `–` of no locations. Only all locations round to
     /// `100.0%`, and only none to `0.0%`.
     fn percent(self) -> String {
@@ -216,12 +201,17 @@ struct Function {
     name: Option<String>,
     counts: Counts,
     first_reached: Option<FirstReached>,
-    /// In source order. Empty when the tree comes from the totals.
+    /// In source order. Empty above `--rollup none`.
     locations: Vec<Location>,
 }
 
 impl Function {
-    fn from_locations(name: Option<String>, mut locations: Vec<Location>) -> Self {
+    fn new(
+        name: Option<String>,
+        counts: Counts,
+        first_reached: Option<FirstReached>,
+        mut locations: Vec<Location>,
+    ) -> Self {
         locations.sort_by_cached_key(|location| {
             (
                 none_last(location.begin_line),
@@ -229,26 +219,11 @@ impl Function {
                 location.address.parse::<u64>().ok(),
             )
         });
-        let first_reached = locations
-            .iter()
-            .filter_map(|location| location.first_reached.as_ref())
-            .min_by(|a, b| a.run_seconds.total_cmp(&b.run_seconds))
-            .cloned();
-        Self {
-            name,
-            counts: Counts::of(&locations),
-            first_reached,
-            locations,
-        }
-    }
-
-    /// A function of the totals, which has no locations.
-    fn counted(name: Option<String>, counts: Counts, first_reached: Option<FirstReached>) -> Self {
         Self {
             name,
             counts,
             first_reached,
-            locations: Vec::new(),
+            locations,
         }
     }
 }
@@ -311,96 +286,56 @@ struct File {
     classes: Vec<Class>,
 }
 
-impl File {
-    fn from_locations(path: Option<String>, locations: Vec<Location>) -> Self {
-        // By the API's class and full function name, so methods with one
-        // name in two classes, and two trait impls with one short name, like
-        // `<E as de::Error>::custom` and `<E as ser::Error>::custom`, stay
-        // apart.
-        let mut functions: BTreeMap<(Option<String>, Option<String>), Vec<Location>> =
-            BTreeMap::new();
-        for location in locations {
-            functions
-                .entry((
-                    location.class.clone().filter(|class| !class.is_empty()),
-                    location.function.clone(),
-                ))
-                .or_default()
-                .push(location);
-        }
-        let classes = classes(
-            functions
-                .into_iter()
-                .map(|((class, name), locations)| ClassFunction {
-                    class,
-                    function: Function::from_locations(name, locations),
-                })
-                .collect(),
-        );
-        Self {
-            path,
-            counts: classes.iter().map(Class::counts).sum(),
-            classes,
-        }
-    }
+/// The rows of the totals of one module.
+struct ModuleRows {
+    module: CoverageSummaryModule,
+    files: Vec<CoverageSummaryFile>,
+    functions: Vec<CoverageSummaryFunction>,
 }
+
+/// Where a location belongs: its file, the API's class, never empty, and
+/// its function's full name.
+type LocationKey = (Option<String>, Option<String>, Option<String>);
 
 /// A module's files, classes and functions, each level in the order that
 /// the text and JSON print.
 struct Module {
     id: String,
-    name: Option<String>,
+    name: String,
     language: Option<String>,
     counts: Counts,
-    /// Whether the module has a catalog but no location has a source
-    /// position, as in a binary built without debug info.
+    /// Whether the module has a catalog but no source file, as a binary
+    /// built without debug info has.
     without_positions: bool,
     /// The file with no path first, then the files by path.
     files: Vec<File>,
 }
 
 impl Module {
-    /// `locations` is not empty, and all of one module.
-    fn from_locations(locations: Vec<Location>, labels: &HashMap<String, CoverageModule>) -> Self {
-        let id = locations[0].module_id.clone();
-        let label = labels.get(&id);
-        // Without a catalog, no location has a position whatever the build.
-        // A module with no label counts as one with a catalog.
-        let without_positions = label.is_none_or(|module| module.has_catalog)
-            && locations
-                .iter()
-                .all(|location| location.begin_line.is_none());
-        let mut files: BTreeMap<Option<String>, Vec<Location>> = BTreeMap::new();
-        for location in locations {
-            files
-                .entry(location.file.clone())
-                .or_default()
-                .push(location);
-        }
-        let files: Vec<File> = files
-            .into_iter()
-            .map(|(path, locations)| File::from_locations(path, locations))
-            .collect();
-        Self {
-            name: label.map(|module| module.name.clone()),
-            language: label.and_then(|module| module.language.clone()),
-            counts: files.iter().map(|file| file.counts).sum(),
-            without_positions,
-            id,
-            files,
-        }
-    }
-
     /// The locations that no file row counts form the file with no path, and
     /// those of a file that no function row counts form its function with
     /// no name. Such a group has the `first_reached` of its parent row when
-    /// it holds all of the parent's locations. Without function rows, each file holds one such function,
-    /// which the file rollup does not print.
-    fn from_summary(
-        module: CoverageSummaryModule,
-        files: Vec<CoverageSummaryFile>,
-        functions: Vec<CoverageSummaryFunction>,
-    ) -> Self {
+    /// it holds all of the parent's locations. Without function rows, each
+    /// file holds one such function, which the file rollup does not print.
+    ///
+    /// Each of `locations`, the module's for `--rollup none` or else none,
+    /// goes to the function row of its file, class and function, or else to
+    /// the function with no name of its file.
+    fn new(rows: ModuleRows, locations: Vec<Location>) -> Self {
+        let ModuleRows {
+            module,
+            files,
+            functions,
+        } = rows;
+        let mut by_function: HashMap<LocationKey, Vec<Location>> = HashMap::new();
+        for location in locations {
+            let key = (
+                location.file.clone(),
+                location.class.clone().filter(|class| !class.is_empty()),
+                location.function.clone(),
+            );
+            by_function.entry(key).or_default().push(location);
+        }
         let mut by_file: HashMap<Option<String>, Vec<CoverageSummaryFunction>> = HashMap::new();
         for mut function in functions {
             by_file
@@ -437,13 +372,17 @@ impl Module {
                     .remove(&path)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|row| ClassFunction {
-                        class: row.class.filter(|class| !class.is_empty()),
-                        function: Function::counted(
-                            Some(row.name),
+                    .map(|row| {
+                        let class = row.class.filter(|class| !class.is_empty());
+                        let key = (path.clone(), class.clone(), Some(row.name));
+                        let locations = by_function.remove(&key).unwrap_or_default();
+                        let function = Function::new(
+                            key.2,
                             Counts::from(&row.locations),
                             row.first_reached,
-                        ),
+                            locations,
+                        );
+                        ClassFunction { class, function }
                     })
                     .collect();
                 let rest = tally.counts - functions.iter().map(|f| f.function.counts).sum();
@@ -451,9 +390,13 @@ impl Module {
                     let first_reached = tally
                         .first_reached
                         .filter(|_| rest.total == tally.counts.total);
+                    let locations = by_function
+                        .extract_if(|(file, ..), _| *file == path)
+                        .flat_map(|(_, locations)| locations)
+                        .collect();
                     functions.push(ClassFunction {
                         class: None,
-                        function: Function::counted(None, rest, first_reached),
+                        function: Function::new(None, rest, first_reached, locations),
                     });
                 }
                 File {
@@ -468,7 +411,7 @@ impl Module {
                 && module.files.is_some_and(|files| files.total == 0)
                 && counts.total > 0,
             id: module.module_id,
-            name: Some(module.name),
+            name: module.name,
             language: module.language,
             counts,
             files,
@@ -673,9 +616,8 @@ fn file_node(file: &File, depth: &Depth) -> Node {
 
 fn module_node(module: &Module, depth: &Depth) -> Node {
     let id = Span::new(format!("module {}", sanitize(&module.id))).style(Style::new().bold());
-    let about = [&module.name, &module.language]
-        .into_iter()
-        .flatten()
+    let about = std::iter::once(module.name.as_str())
+        .chain(module.language.as_deref())
         .map(|text| {
             Span::new(format!("  {}", sanitize(text)))
                 .style(Style::new().dim())
@@ -796,19 +738,6 @@ fn write_module_json(module: &Module, rollup: CoverageRollup) -> std::io::Result
     out.flush()
 }
 
-/// Annotate a coverage error for `run`: a 404 from a run that will never
-/// have coverage.
-fn explain_coverage_error(run: &RunDetail, err: Report) -> Report {
-    if api_error_status(&err) == Some(404) && !run.created_on_or_after(MIN_COVERAGE_RELEASE) {
-        let (major, minor) = MIN_COVERAGE_RELEASE;
-        user_error(format!("run {} has no coverage locations", run.run_id)).note(format!(
-            "coverage needs a run created on release {major}.{minor} or later"
-        ))
-    } else {
-        err
-    }
-}
-
 /// The locations, which arrive by module, as one `Vec` for each module.
 /// An error fails the module that it interrupts, so a module is whole or
 /// not yielded.
@@ -835,45 +764,27 @@ fn by_module(
     })
 }
 
-/// The name and language of each module, by ID. Without them the tree
-/// shows the IDs only, so a failure gives none.
-async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, CoverageModule> {
-    let labels = async {
-        api::ensure_module_list_supported(run_id)?;
-        api.stream_run_modules(run_id)
-            .map_ok(|module| (module.module_id.clone(), module))
-            .try_collect()
-            .await
-    };
-    labels.await.unwrap_or_else(|err: Report| {
-        log::debug!("no module names: {err:#}");
-        HashMap::new()
-    })
-}
-
-/// The modules of the run's coverage totals, down to `rollup`: a request
-/// for each module ID, `None` for every module, and each module in the
-/// order of its row. `None` when the tenant has no totals route, which
-/// answers 404 for a run that exists.
-async fn summary_modules(
+/// The rows of the run's coverage totals, down to `rollup`, by module ID,
+/// each module in the order of its row: a request for each module ID, or
+/// `None` for every module.
+async fn summary_rows(
     api: &AntithesisApi,
     run_id: &str,
     module_ids: &[Option<&str>],
     rollup: CoverageRollup,
-) -> Result<Option<Vec<Module>>> {
+) -> Result<IndexMap<String, ModuleRows>> {
     let mut kinds = vec![GetRunCoverageKindItem::Module, GetRunCoverageKindItem::File];
-    if rollup == CoverageRollup::Function {
+    if rollup != CoverageRollup::File {
         kinds.push(GetRunCoverageKindItem::Function);
     }
     let mut modules = Vec::new();
     let mut files: HashMap<String, Vec<CoverageSummaryFile>> = HashMap::new();
     let mut functions: HashMap<String, Vec<CoverageSummaryFunction>> = HashMap::new();
-    for (index, &module_id) in module_ids.iter().enumerate() {
-        let mut rows = match api.get_run_coverage(run_id, module_id, &kinds).await {
-            Ok(rows) => rows.untag(),
-            Err(err) if index == 0 && api_error_status(&err) == Some(404) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+    for &module_id in module_ids {
+        let mut rows = api
+            .get_run_coverage(run_id, module_id, &kinds)
+            .await?
+            .untag();
         while let Some(row) = rows.try_next().await? {
             match parse_summary_row(row)? {
                 SummaryRow::Module(module) => modules.push(module),
@@ -888,16 +799,17 @@ async fn summary_modules(
             }
         }
     }
-    Ok(Some(
-        modules
-            .into_iter()
-            .map(|module| {
-                let files = files.remove(&module.module_id).unwrap_or_default();
-                let functions = functions.remove(&module.module_id).unwrap_or_default();
-                Module::from_summary(module, files, functions)
-            })
-            .collect(),
-    ))
+    Ok(modules
+        .into_iter()
+        .map(|module| {
+            let rows = ModuleRows {
+                files: files.remove(&module.module_id).unwrap_or_default(),
+                functions: functions.remove(&module.module_id).unwrap_or_default(),
+                module,
+            };
+            (rows.module.module_id.clone(), rows)
+        })
+        .collect())
 }
 
 pub(super) async fn cmd_runs_coverage(
@@ -911,8 +823,9 @@ pub(super) async fn cmd_runs_coverage(
         rollup,
     } = args;
     let run_id = run_id.as_str();
+    api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
-    let run = &ready::wait_until_ready(api, run_id, READY_POLL).await?;
+    let run = ready::wait_until_ready(api, run_id, READY_POLL).await?;
 
     let mut seen = HashSet::new();
     let mut requests: Vec<Option<&str>> = module_ids
@@ -924,31 +837,30 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    let totals = if rollup != CoverageRollup::None
-        && run.created_on_or_after(MIN_COVERAGE_SUMMARY_RELEASE)
-    {
-        summary_modules(api, run_id, &requests, rollup).await?
-    } else {
-        None
-    };
-    let modules = if let Some(totals) = totals {
-        stream::iter(totals.into_iter().map(Ok)).left_stream()
-    } else {
+    let mut rows = summary_rows(api, run_id, &requests, rollup).await?;
+    let modules = if rollup == CoverageRollup::None {
         let locations = stream::iter(requests)
             .then(|module_id| async move {
-                match api.get_coverage_locations(run_id, module_id).await {
-                    Ok(locations) => Ok(locations.untag()),
-                    Err(err) => Err(explain_coverage_error(run, err)),
-                }
+                Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
             })
             .try_flatten()
             .and_then(|line| future::ready(parse_location(line)));
-        let mut groups = Box::pin(by_module(locations));
-        let (labels, first) = future::join(module_labels(api, run_id), groups.try_next()).await;
-        stream::iter(first?.map(Ok))
-            .chain(groups)
-            .map_ok(move |locations| Module::from_locations(locations, &labels))
-            .right_stream()
+        by_module(locations)
+            .and_then(move |locations| {
+                let module_id = locations[0].module_id.clone();
+                let module = rows
+                    .swap_remove(&module_id)
+                    .map(|rows| Module::new(rows, locations))
+                    .ok_or_else(|| eyre!("no coverage totals for module {module_id}"));
+                future::ready(module)
+            })
+            .left_stream()
+    } else {
+        stream::iter(
+            rows.into_values()
+                .map(|rows| Ok(Module::new(rows, Vec::new()))),
+        )
+        .right_stream()
     };
     let mut modules = pin!(modules);
 
@@ -987,14 +899,13 @@ pub(super) async fn cmd_runs_coverage(
             sanitize(&module_id)
         );
     }
-    let status = &run.status;
     eprintln!(
         "{} · {} reached · run {}",
         count(counts.total, "location"),
         counts.percent(),
-        status.words()
+        run.status.words()
     );
-    if !status.is_terminal() {
+    if !run.status.is_terminal() {
         eprintln!("the run is in progress, so re-run the command later for more coverage");
     }
     Ok(())
@@ -1037,12 +948,43 @@ mod tests {
         location(json)
     }
 
+    /// The rows of the totals, all of module "m".
+    fn rows(json: Vec<Value>) -> ModuleRows {
+        let mut modules = None;
+        let (mut files, mut functions) = (Vec::new(), Vec::new());
+        for row in json {
+            match parse_summary_row(row).unwrap() {
+                SummaryRow::Module(module) => modules = Some(module),
+                SummaryRow::File(file) => files.push(file),
+                SummaryRow::Function(function) => functions.push(function),
+            }
+        }
+        ModuleRows {
+            module: modules.unwrap(),
+            files,
+            functions,
+        }
+    }
+
+    /// The module of `locations`, with the totals that the mock server
+    /// counts from them.
+    fn module_of(locations: Vec<Location>) -> Module {
+        let json: Vec<Value> = locations
+            .iter()
+            .map(|location| serde_json::to_value(location).unwrap())
+            .collect();
+        Module::new(
+            rows(crate::testutils::mock_coverage_totals(&json)),
+            locations,
+        )
+    }
+
     fn class_of(function: &str, class: Option<&str>) -> (Option<(String, String)>, String) {
         let mut json = json!({"module_id": "m", "address": "1", "function": function});
         if let Some(class) = class {
             json["class"] = json!(class);
         }
-        let module = Module::from_locations(vec![location(json)], &HashMap::new());
+        let module = module_of(vec![location(json)]);
         let class = &module.files[0].classes[0];
         let name = class
             .name
@@ -1126,15 +1068,12 @@ mod tests {
 
     #[test]
     fn a_file_puts_free_functions_first_then_classes_by_name() {
-        let module = Module::from_locations(
-            vec![
-                at("<a::Early>::g", 10, false),
-                at("<a::Late>::f", 20, true),
-                at("<a::Early>::f", 30, true),
-                at("free", 40, false),
-            ],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![
+            at("<a::Early>::g", 10, false),
+            at("<a::Late>::f", 20, true),
+            at("<a::Early>::f", 30, true),
+            at("free", 40, false),
+        ]);
         let file = &module.files[0];
         let order: Vec<(Option<&str>, Vec<&str>)> = file
             .classes
@@ -1169,7 +1108,7 @@ mod tests {
                 "function": "__init__", "class": class, "begin_line": line,
             }))
         };
-        let module = Module::from_locations(vec![method("A", 1), method("B", 2)], &HashMap::new());
+        let module = module_of(vec![method("A", 1), method("B", 2)]);
         let classes: Vec<Option<&str>> = module.files[0]
             .classes
             .iter()
@@ -1180,13 +1119,10 @@ mod tests {
 
     #[test]
     fn two_trait_impls_with_one_short_name_stay_apart() {
-        let module = Module::from_locations(
-            vec![
-                at("<a::E as serde::de::Error>::custom", 10, true),
-                at("<a::E as serde::ser::Error>::custom", 20, false),
-            ],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![
+            at("<a::E as serde::de::Error>::custom", 10, true),
+            at("<a::E as serde::ser::Error>::custom", 20, false),
+        ]);
         let functions = &module.files[0].classes[0].functions;
         let found: Vec<(&str, u64)> = functions
             .iter()
@@ -1198,8 +1134,10 @@ mod tests {
     #[test]
     fn a_function_puts_its_locations_without_a_line_last() {
         let no_line = bare("9", "f", false);
-        let function = Function::from_locations(
+        let function = Function::new(
             Some("f".to_string()),
+            Counts::default(),
+            None,
             vec![no_line, at("f", 5, false), at("f", 3, false)],
         );
         let lines: Vec<Option<i64>> = function
@@ -1212,13 +1150,10 @@ mod tests {
 
     #[test]
     fn the_text_tree_elides_a_class_level_of_free_functions_only() {
-        let module = Module::from_locations(
-            vec![at("main", 1, true), at("step", 2, false)],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![at("main", 1, true), at("step", 2, false)]);
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n \
+            " 50.0%  1/2     module m  m\n \
              50.0%  1/2     ┗━━ a.rs\n\
              100.0%  1/1         ┣━━ main\n  \
              0.0%  0/1         ┗━━ step"
@@ -1227,10 +1162,7 @@ mod tests {
 
     #[test]
     fn location_tables_share_their_widths_and_dash_empty_cells() {
-        let module = Module::from_locations(
-            vec![at("f", 1, true), at("long_line", 1000, false)],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![at("f", 1, true), at("long_line", 1000, false)]);
         let table = LocationTable::new(&module);
         let function = &module.files[0].classes[0].functions[0];
         assert_eq!(
@@ -1247,18 +1179,15 @@ mod tests {
     /// The empty row is last, even when its first location comes first.
     #[test]
     fn identical_rows_collapse_even_when_they_interleave() {
-        let module = Module::from_locations(
-            vec![
-                bare("1", "f", false),
-                bare("2", "f", true),
-                bare("3", "f", false),
-                bare("4", "f", true),
-                bare("5", "f", true),
-                bare("6", "g", false),
-                bare("7", "g", false),
-            ],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![
+            bare("1", "f", false),
+            bare("2", "f", true),
+            bare("3", "f", false),
+            bare("4", "f", true),
+            bare("5", "f", true),
+            bare("6", "g", false),
+            bare("7", "g", false),
+        ]);
         let table = LocationTable::new(&module);
         let [f, g] = &module.files[0].classes[0].functions[..] else {
             panic!("two functions");
@@ -1277,13 +1206,10 @@ mod tests {
 
     #[test]
     fn a_module_without_files_has_no_file_level() {
-        let module = Module::from_locations(
-            vec![bare("1", "f", true), bare("2", "g", false)],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![bare("1", "f", true), bare("2", "g", false)]);
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n\
+            " 50.0%  1/2     module m  m\n\
              100.0%  1/1     ┣━━ f\n  \
              0.0%  0/1     ┗━━ g"
         );
@@ -1295,17 +1221,14 @@ mod tests {
             function: None,
             ..bare(address, "", reached)
         };
-        let module = Module::from_locations(
-            vec![
-                unnamed("1", true),
-                unnamed("2", false),
-                bare("3", "f", true),
-            ],
-            &HashMap::new(),
-        );
+        let module = module_of(vec![
+            unnamed("1", true),
+            unnamed("2", false),
+            bare("3", "f", true),
+        ]);
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 66.7%  2/3     module m\n \
+            " 66.7%  2/3     module m  m\n \
              50.0%  1/2     ┣━━ (no function)\n\
              100.0%  1/1     ┗━━ f"
         );
@@ -1316,17 +1239,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_function_json_has_the_first_reached_of_its_earliest_location() {
-        let module = Module::from_locations(
-            vec![at("f", 9, true), at("f", 4, true), at("f", 6, false)],
-            &HashMap::new(),
-        );
-        let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
-        let function = &json["files"][0]["classes"][0]["functions"][0];
-        assert_eq!(function["first_reached"]["run_seconds"], 4.0);
-        assert_eq!(function["first_reached"]["moment"]["vtime"], 12.3456789);
-        assert!(function.get("locations").is_none());
+    fn summary(
+        module: CoverageSummaryModule,
+        files: Vec<CoverageSummaryFile>,
+        functions: Vec<CoverageSummaryFunction>,
+    ) -> Module {
+        Module::new(
+            ModuleRows {
+                module,
+                files,
+                functions,
+            },
+            Vec::new(),
+        )
     }
 
     fn summary_module(json: Value) -> CoverageSummaryModule {
@@ -1360,7 +1285,7 @@ mod tests {
 
     #[test]
     fn totals_put_uncounted_locations_in_unnamed_groups() {
-        let module = Module::from_summary(
+        let module = summary(
             summary_module(json!({
                 "kind": "module", "module_id": "m", "name": "app", "has_catalog": true,
                 "language": "native", "locations": {"total": 10, "covered": 4},
@@ -1389,7 +1314,7 @@ mod tests {
 
     #[test]
     fn totals_of_a_catalog_without_files_lack_positions() {
-        let module = Module::from_summary(
+        let module = summary(
             summary_module(json!({
                 "kind": "module", "module_id": "m", "name": "app", "has_catalog": true,
                 "locations": {"total": 2, "covered": 1},
@@ -1407,20 +1332,46 @@ mod tests {
     }
 
     #[test]
-    fn locations_without_positions_ask_for_debug_info_only_with_a_catalog() {
-        let label = |has_catalog: bool| {
-            let module: CoverageModule = serde_json::from_value(json!({
-                "module_id": "m", "name": "app", "has_catalog": has_catalog,
-                "num_locations": 1,
-            }))
-            .unwrap();
-            HashMap::from([("m".to_string(), module)])
-        };
-        let without_positions =
-            |labels| Module::from_locations(vec![bare("1", "f", true)], &labels).without_positions;
-        assert!(without_positions(label(true)));
-        assert!(without_positions(HashMap::new()));
-        assert!(!without_positions(label(false)));
+    fn a_module_without_a_catalog_needs_no_debug_info() {
+        let module = summary(
+            summary_module(json!({
+                "kind": "module", "module_id": "m", "name": "app", "has_catalog": false,
+                "locations": {"total": 2, "covered": 1},
+            })),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!module.without_positions);
+    }
+
+    /// Each location hangs under the function row of its file, class and
+    /// function, or else under the function with no name of its file.
+    #[test]
+    fn locations_hang_under_their_function_rows() {
+        let module = Module::new(
+            ModuleRows {
+                module: summary_module(json!({
+                    "kind": "module", "module_id": "m", "name": "app", "has_catalog": true,
+                    "locations": {"total": 3, "covered": 1},
+                })),
+                files: vec![summary_file("a.rs", 1, 3)],
+                functions: vec![summary_function(Some("a.rs"), "f", 1, 2)],
+            },
+            vec![at("f", 2, false), at("g", 7, false), at("f", 1, true)],
+        );
+        let table = LocationTable::new(&module);
+        let file = &module.files[0];
+        let lines = |index: usize| table.lines(&file.classes[0].functions[index].locations);
+        assert_eq!(file.classes[0].functions[1].name.as_deref(), Some("f"));
+        assert_eq!(
+            lines(1)[1..],
+            [
+                "1:1       h           12.3456789",
+                "2:1       -           -"
+            ]
+        );
+        assert_eq!(file.classes[0].functions[0].name, None);
+        assert_eq!(lines(0)[1..], ["7:1       -           -"]);
     }
 
     /// A group that holds all of its parent's locations has the parent's
@@ -1428,7 +1379,7 @@ mod tests {
     #[test]
     fn an_unnamed_group_has_the_first_reached_of_a_whole_parent() {
         let reached = json!({"run_seconds": 5.0, "moment": {"input_hash": "h", "vtime": "1.5"}});
-        let module = Module::from_summary(
+        let module = summary(
             summary_module(json!({
                 "kind": "module", "module_id": "m", "name": "app", "has_catalog": false,
                 "locations": {"total": 3, "covered": 1}, "first_reached": reached,
@@ -1443,7 +1394,7 @@ mod tests {
 
         let mut file = summary_file("a.rs", 1, 3);
         file.first_reached = serde_json::from_value(reached).unwrap();
-        let module = Module::from_summary(
+        let module = summary(
             summary_module(json!({
                 "kind": "module", "module_id": "m", "name": "app", "has_catalog": true,
                 "locations": {"total": 3, "covered": 1},

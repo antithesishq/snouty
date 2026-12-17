@@ -82,15 +82,11 @@ pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
 /// Only a run created on this release or later has a run status stream.
 pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 
-/// Only a run created on this release or later has coverage locations: the
-/// earliest release seen to serve them (orbitinghail, release 67.6).
-pub const MIN_COVERAGE_RELEASE: (u64, u64) = (67, 6);
-
 /// Only a run created on this release or later has coverage totals. On
 /// orbitinghail, release 69.2, a run from 67.6 reports no locations in its
 /// totals, and runs from 68.1, 69.0 and 69.2 report the counts that their
 /// locations give.
-pub const MIN_COVERAGE_SUMMARY_RELEASE: (u64, u64) = (68, 1);
+pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 1);
 
 /// The first tenant release whose execute-command API takes `container`.
 /// Earlier releases reject the field, and this release requires it. `runs exec`
@@ -2072,6 +2068,18 @@ const MIN_PROPERTIES_VERSION: u32 = 52;
 const COVERAGE_PAGE_LIMIT: NonZeroU64 = NonZeroU64::new(1000).unwrap();
 
 /// Refuse a run created before [`MIN_MODULES_RELEASE`], before any request.
+pub fn ensure_coverage_supported(run_id: &str) -> Result<()> {
+    if run_release(run_id).is_some_and(|release| release < MIN_COVERAGE_RELEASE) {
+        let (major, minor) = MIN_COVERAGE_RELEASE;
+        return Err(
+            user_error(format!("run {run_id} has no coverage")).note(format!(
+                "coverage needs a run created on release {major}.{minor} or later"
+            )),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_module_list_supported(run_id: &str) -> Result<()> {
     let (major, _) = MIN_MODULES_RELEASE;
     ensure_resource_supported(run_id, major as u32, "module list")

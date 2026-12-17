@@ -71,18 +71,18 @@ stderr '^warning: failed to link the credential helper to snouty: .*Is a directo
 stderr 'fake podman: push --digestfile=\S+ registry.acme.antithesis.com/repo/snouty-config:\S+ REGISTRY_AUTH_FILE=\[\] DOCKER_AUTH_CONFIG=\[\]'
 rm config/snouty/docker-credential-snouty
 
-# The helper resolves the settings of the launch: the --settings file.
-# Without it, the helper would find no tenant registry. Docker gets it too,
+# The helper resolves the settings of the launch: the --settings file, by
+# its absolute path. Without it, the helper would find no tenant registry. Docker gets it too,
 # for a helper that its config runs.
 env ANTITHESIS_TENANT=
 env ANTITHESIS_REGISTRY=
 ! snouty launch --settings acme.toml --launcher basic_k8s_test -c k8s_config
-stderr 'settings: path=\[acme\.toml\]$'
+stderr 'settings: path=\[/\S*/acme\.toml\]$'
 stderr 'helper: \{"ServerURL":"registry\.acme\.antithesis\.com","Username":"snouty-token","Secret":"${FAKE_API_KEY_A@R}"\}'
 env SNOUTY_CONTAINER_ENGINE=docker
 ! snouty launch --settings acme.toml --launcher basic_k8s_test -c k8s_config
 stderr 'DOCKER_AUTH_CONFIG=\[set\]'
-stderr 'settings: path=\[acme\.toml\]$'
+stderr 'settings: path=\[/\S*/acme\.toml\]$'
 env ANTITHESIS_TENANT=acme
 
 # A registry setting that names a different registry, or the tenant registry of a

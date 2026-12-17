@@ -69,8 +69,7 @@ impl std::fmt::Display for Architecture {
 /// `settings_path` is the absolute path of the settings file of the launch,
 /// if any. A `docker-credential-snouty` that the engine runs gets it in its
 /// environment, so the helper resolves the launch settings from any working
-/// directory; with none, it gets an empty value in place of the
-/// `SNOUTY_SETTINGS_PATH` of the shell, which the launch did not read.
+/// directory.
 pub struct TenantRegistryAuth {
     pub registry: Registry,
     pub secret: String,
@@ -102,10 +101,10 @@ impl TenantRegistryEnv {
             ANTITHESIS_REGISTRY_VAR_NAME,
             auth.registry.to_string().into(),
         ));
-        env.push((
-            SNOUTY_SETTINGS_PATH_VAR_NAME,
-            auth.settings_path.unwrap_or_default().into_os_string(),
-        ));
+        env.extend(
+            auth.settings_path
+                .map(|path| (SNOUTY_SETTINGS_PATH_VAR_NAME, path.into_os_string())),
+        );
         Self {
             registry: auth.registry,
             env,
@@ -1571,18 +1570,6 @@ esac
             assert_eq!(fields[4], parent_var(SNOUTY_SETTINGS_PATH_VAR_NAME));
             assert_eq!(fields[5], parent_var(SNOUTY_CONFIG_DIR_VAR_NAME));
         }
-    }
-
-    /// With no settings file, the helper gets an empty `SNOUTY_SETTINGS_PATH`,
-    /// so it does not read a file of the shell that the launch did not read.
-    #[test]
-    fn a_launch_without_a_settings_file_hides_the_one_of_the_shell() {
-        let auth = TenantRegistryAuth {
-            settings_path: None,
-            ..tenant_auth()
-        };
-        let env = TenantRegistryEnv::new(auth, Vec::new(), None);
-        assert_eq!(env_var(&env, SNOUTY_SETTINGS_PATH_VAR_NAME), "");
     }
 
     /// A link to the running snouty stays as it is.

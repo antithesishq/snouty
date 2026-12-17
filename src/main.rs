@@ -301,7 +301,7 @@ async fn cmd_launch(
             rt.use_tenant_registry_auth(container::TenantRegistryAuth {
                 registry: registry.clone(),
                 secret: snouty::registry::secret(&api).await?,
-                settings_path: settings.explicit_file().map(Path::to_path_buf),
+                settings_path: settings.settings_file().map(Path::to_path_buf),
             });
         }
 

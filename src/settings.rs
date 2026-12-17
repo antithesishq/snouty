@@ -110,6 +110,9 @@ pub struct Settings {
     update_channel: Option<Tagged<UpdateChannel, SettingSource>>,
     api_cache_max_file_size: Option<Tagged<u64, SettingSource>>,
     files: Vec<KnownPath>,
+    /// The settings file that `--settings` or `SNOUTY_SETTINGS_PATH` names,
+    /// absolute, also when it is the global settings file.
+    named_file: Option<PathBuf>,
 }
 
 /// Where a setting's value comes from: the place to change it.
@@ -246,6 +249,7 @@ impl SettingsSources {
                 parse_byte_size,
             )?,
             files: self.files().map(|file| file.path.clone()).collect(),
+            named_file: None,
         })
     }
 }
@@ -275,7 +279,11 @@ impl Settings {
             Some(path) => Some(path),
             None => env::var(SNOUTY_SETTINGS_PATH_VAR_NAME)?.map(PathBuf::from),
         };
-        SettingsSources::from_ambient(settings_path.as_deref())?.resolve()
+        let mut settings = SettingsSources::from_ambient(settings_path.as_deref())?.resolve()?;
+        // `from_ambient` found the file, so the path canonicalizes.
+        settings.named_file =
+            settings_path.map(|path| KnownPath::new(KnownPathKind::Explicit, &path).path);
+        Ok(settings)
     }
 
     /// The resolved tenant, or `None` if unset.
@@ -343,11 +351,8 @@ impl Settings {
 
     /// The absolute path of the settings file that `--settings` or
     /// `SNOUTY_SETTINGS_PATH` names, if any.
-    pub fn explicit_file(&self) -> Option<&Path> {
-        self.files
-            .iter()
-            .find(|file| file.kind == KnownPathKind::Explicit)
-            .map(|file| file.path.as_path())
+    pub fn settings_file(&self) -> Option<&Path> {
+        self.named_file.as_deref()
     }
 
     /// The settings that the global settings file alone gives, without the

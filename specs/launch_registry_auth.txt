@@ -17,8 +17,8 @@
 # snouty. Only the push and the manifest check to the tenant registry get
 # the auth file, because podman with it ignores its own auth files. The
 # helper gives the credential of the
-# settings of the launch: it runs in the working directory of the launch,
-# and the launch gives it its --settings.
+# settings of the launch: the launch gives it the absolute path of its
+# settings file.
 #
 # The fake engine below gives the --version banner of its engine, builds, and
 # fails each other command. Its push fails with its arguments, which
@@ -71,18 +71,30 @@ stderr '^warning: failed to link the credential helper to snouty: .*Is a directo
 stderr 'fake podman: push --digestfile=\S+ registry.acme.antithesis.com/repo/snouty-config:\S+ REGISTRY_AUTH_FILE=\[\] DOCKER_AUTH_CONFIG=\[\]'
 rm config/snouty/docker-credential-snouty
 
-# The helper resolves the settings of the launch: the --settings file.
-# Without it, the helper would find no tenant registry. Docker gets it too,
+# The helper resolves the settings of the launch: the --settings file, by
+# its absolute path. Without it, the helper would find no tenant registry. Docker gets it too,
 # for a helper that its config runs.
 env ANTITHESIS_TENANT=
 env ANTITHESIS_REGISTRY=
 ! snouty launch --settings acme.toml --launcher basic_k8s_test -c k8s_config
-stderr 'settings: path=\[acme\.toml\]$'
+stderr 'settings: path=\[/\S*/acme\.toml\]$'
 stderr 'helper: \{"ServerURL":"registry\.acme\.antithesis\.com","Username":"snouty-token","Secret":"${FAKE_API_KEY_A@R}"\}'
 env SNOUTY_CONTAINER_ENGINE=docker
 ! snouty launch --settings acme.toml --launcher basic_k8s_test -c k8s_config
 stderr 'DOCKER_AUTH_CONFIG=\[set\]'
-stderr 'settings: path=\[acme\.toml\]$'
+stderr 'settings: path=\[/\S*/acme\.toml\]$'
+
+# A --settings that names the global settings file reaches the helper, in
+# place of the SNOUTY_SETTINGS_PATH of the shell.
+env SNOUTY_CONTAINER_ENGINE=podman
+cp acme.toml config/snouty/settings.toml
+env SNOUTY_SETTINGS_PATH=other.toml
+! snouty launch --settings config/snouty/settings.toml --launcher basic_k8s_test -c k8s_config
+stderr 'settings: path=\[/\S*/config/snouty/settings\.toml\]$'
+stderr 'helper: \{"ServerURL":"registry\.acme\.antithesis\.com","Username":"snouty-token","Secret":"${FAKE_API_KEY_A@R}"\}'
+env SNOUTY_SETTINGS_PATH=
+rm config/snouty/settings.toml
+env SNOUTY_CONTAINER_ENGINE=docker
 env ANTITHESIS_TENANT=acme
 
 # A registry setting that names a different registry, or the tenant registry of a
@@ -186,6 +198,9 @@ esac
 -- acme.toml --
 tenant = "acme"
 registry = "registry.acme.antithesis.com/repo"
+-- other.toml --
+tenant = "other"
+registry = "registry.other.antithesis.com/repo"
 -- k8s_config/manifests/ns.yaml --
 apiVersion: v1
 kind: Namespace

@@ -1268,6 +1268,7 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
     ("run-stream-cut", "in_progress", Some("Ready")),
     (MOCK_OLD_RELEASE_RUN, "in_progress", None),
     (MOCK_COVERAGE_CHANGED_RUN, "in_progress", Some("Ready")),
+    (MOCK_NO_COVERAGE_TOTALS_RUN, "in_progress", Some("Ready")),
 ];
 
 /// An in-progress run from a release before `MIN_SEARCH_RELEASE`, whose
@@ -1278,6 +1279,9 @@ pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-
 /// A run in progress with the locations of run-1, whose coverage totals lack
 /// the Go module, as if it loaded between the two reads.
 const MOCK_COVERAGE_CHANGED_RUN: &str = "run-coverage-changed";
+
+/// A run on a tenant without the coverage totals route.
+const MOCK_NO_COVERAGE_TOTALS_RUN: &str = "run-no-coverage-totals";
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {
     if let Some(&(_, status, sub_status)) =
@@ -1636,6 +1640,9 @@ pub fn mock_coverage_totals(locations: &[serde_json::Value]) -> Vec<serde_json::
 /// the query asks for. The route filters by `module_id`, as the server does.
 /// A `Stream_Error` line passes through.
 fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
+    if run_id == MOCK_NO_COVERAGE_TOTALS_RUN {
+        return (404, MOCK_BARE_404_BODY.to_string());
+    }
     let (status, body) = mock_route_coverage_locations(run_id, query);
     if status != 200 {
         return (status, body);

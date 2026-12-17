@@ -88,6 +88,11 @@ pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 /// locations give.
 pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 1);
 
+/// The first tenant release that serves the coverage totals. An earlier
+/// tenant answers 404. `runs coverage` assumes the tenant meets this;
+/// `snouty doctor` checks it.
+pub const MIN_COVERAGE_TENANT_RELEASE: (u64, u64) = (69, 0);
+
 /// The first tenant release whose execute-command API takes `container`.
 /// Earlier releases reject the field, and this release requires it. `runs exec`
 /// assumes the tenant meets this; `snouty doctor` checks it. TODO: drop this

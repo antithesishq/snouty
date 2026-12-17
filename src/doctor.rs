@@ -4,9 +4,9 @@ use reqwest::StatusCode;
 use serde::Serialize;
 
 use crate::api::{
-    AntithesisApi, ApiVersion, HttpClient, MIN_CANCEL_RELEASE, MIN_EXEC_RELEASE,
-    MIN_LAUNCH_PARAMS_RELEASE, MIN_MODULES_RELEASE, MIN_SEARCH_RELEASE, MIN_STREAM_RELEASE,
-    normalize_base_url,
+    AntithesisApi, ApiVersion, HttpClient, MIN_CANCEL_RELEASE, MIN_COVERAGE_TENANT_RELEASE,
+    MIN_EXEC_RELEASE, MIN_LAUNCH_PARAMS_RELEASE, MIN_MODULES_RELEASE, MIN_SEARCH_RELEASE,
+    MIN_STREAM_RELEASE, normalize_base_url,
 };
 use crate::auth::{
     AuthenticationInfo, CredentialSource, CredentialStore, KEYCHAIN_ENTRY_NAME, OidcFetchError,
@@ -149,6 +149,7 @@ enum CheckId {
     LaunchParams,
     RunStream,
     RunModules,
+    RunCoverage,
     OauthConfigured,
 }
 
@@ -565,7 +566,7 @@ struct ReleaseFloor {
     consequence: &'static str,
 }
 
-const RELEASE_FLOORS: [ReleaseFloor; 6] = [
+const RELEASE_FLOORS: [ReleaseFloor; 7] = [
     ReleaseFloor {
         id: CheckId::EventsSearch,
         serves: "the events-search API",
@@ -602,6 +603,12 @@ const RELEASE_FLOORS: [ReleaseFloor; 6] = [
         serves: "the run modules API",
         min: MIN_MODULES_RELEASE,
         consequence: "`runs modules` fails",
+    },
+    ReleaseFloor {
+        id: CheckId::RunCoverage,
+        serves: "the coverage totals",
+        min: MIN_COVERAGE_TENANT_RELEASE,
+        consequence: "`runs coverage` fails",
     },
 ];
 
@@ -1184,7 +1191,15 @@ mod tests {
     #[test]
     fn release_floor_check_fires_only_on_a_known_gap() {
         let version = |release: &str| ApiVersion::new("v1".into(), release.into());
-        let [search, exec, cancel, launch_params, run_stream, run_modules] = &RELEASE_FLOORS;
+        let [
+            search,
+            exec,
+            cancel,
+            launch_params,
+            run_stream,
+            run_modules,
+            run_coverage,
+        ] = &RELEASE_FLOORS;
         assert!(release_floor_check(&version("62.2"), search).is_none());
         assert!(release_floor_check(&version("63.0"), search).is_none());
         // 58.11 ships the endpoint but not its contract, so it is too old.
@@ -1243,6 +1258,14 @@ mod tests {
             "{}",
             check.notes[0].text
         );
+
+        assert!(release_floor_check(&version("69.0"), run_coverage).is_none());
+        let check = release_floor_check(&version("68.9"), run_coverage).unwrap();
+        assert!(
+            check.notes[0].text.contains("`runs coverage`"),
+            "{}",
+            check.notes[0].text
+        );
     }
 
     #[test]
@@ -1258,6 +1281,7 @@ mod tests {
             CheckId::LaunchParams,
             CheckId::RunStream,
             CheckId::RunModules,
+            CheckId::RunCoverage,
         ];
         assert_eq!(
             ids(format!("{}.99", major - 1)),

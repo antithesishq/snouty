@@ -36,9 +36,10 @@ use crate::OutputOptions;
 use crate::api::{
     self, AntithesisApi, CoverageCounts, CoverageSummaryFile, CoverageSummaryFunction,
     CoverageSummaryModule, FirstReached, GetRunCoverageKindItem, LocationCoverage as Location,
+    MIN_COVERAGE_TENANT_RELEASE,
 };
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
-use crate::error::user_error;
+use crate::error::{api_error_status, user_error};
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
@@ -784,9 +785,19 @@ async fn summary_rows(
     let mut files: HashMap<String, Vec<CoverageSummaryFile>> = HashMap::new();
     let mut functions: HashMap<String, Vec<CoverageSummaryFunction>> = HashMap::new();
     for &module_id in module_ids {
+        // The run exists, so a 404 says that the tenant lacks the route.
         let mut rows = api
             .get_run_coverage(run_id, module_id, &kinds)
-            .await?
+            .await
+            .map_err(|err| match api_error_status(&err) {
+                Some(404) => {
+                    let (major, minor) = MIN_COVERAGE_TENANT_RELEASE;
+                    user_error("the tenant does not serve coverage totals").note(format!(
+                        "coverage needs tenant release {major}.{minor} or later"
+                    ))
+                }
+                _ => err,
+            })?
             .untag();
         while let Some(row) = rows.try_next().await? {
             match parse_summary_row(row)? {

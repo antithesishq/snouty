@@ -84,6 +84,7 @@ env ANTITHESIS_PASSWORD=
 [!staging] stderr 'tenant release is too old for the compute-hours'
 [!staging] stderr 'tenant release is too old for property streaming'
 [!staging] stderr 'tenant release is too old for the run modules API'
+[!staging] stderr 'tenant release is too old for the coverage totals'
 [!staging] snouty doctor --json
 [!staging] stdout '"id": "events_search",\s*"status": "warn"'
 [!staging] stdout '"id": "cancel_run",\s*"status": "warn"'
@@ -91,6 +92,7 @@ env ANTITHESIS_PASSWORD=
 [!staging] stdout '"id": "run_stream",\s*"status": "warn"'
 [!staging] stdout '"id": "launch_params",\s*"status": "warn"'
 [!staging] stdout '"id": "run_modules",\s*"status": "warn"'
+[!staging] stdout '"id": "run_coverage",\s*"status": "warn"'
 
 # A 404 for the version endpoint fails the API check.
 [!staging] mock-server 404 '{}'

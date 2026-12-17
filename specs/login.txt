@@ -28,6 +28,8 @@ stderr 'expected a URL such as'
 isolate-home no_tenant
 ! snouty login
 stderr -literal 'run `snouty login --tenant <tenant>`'
+! snouty login --oauth
+stderr -literal 'run `snouty login --tenant <tenant> --oauth`'
 ! exists no_tenant/.config/snouty/settings.toml
 
 # Without a TTY, login signs in with the credential that other commands use,
@@ -123,6 +125,21 @@ mock-server -release 67.0 200 '{"auth":"docker","registry_url":"user@registry.ex
 ! snouty login --tenant spec-tenant
 stderr -literal 'is not a container registry'
 ! exists reported_url/.config/snouty/settings.toml
+
+# Without a TTY, --oauth fails, and saves nothing, when the tenant has not
+# enabled single sign-on.
+isolate-home oauth_disabled
+mock-server 403 '{"message":"Forbidden"}'
+! snouty login --tenant spec-tenant --oauth
+stderr 'has not enabled OAuth login'
+stderr -literal 'set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key'
+! exists oauth_disabled/.config/snouty/settings.toml
+# So does a tenant whose single sign-on configuration login cannot read.
+isolate-home oauth_unreadable
+mock-server 404 '{"message":"Not Found"}'
+! snouty login --tenant spec-tenant --oauth
+stderr -literal 'set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key'
+! exists oauth_unreadable/.config/snouty/settings.toml
 
 # Without a TTY, login keeps a saved custom registry over the tenant's
 # registry, and names the command that saves the tenant's registry.

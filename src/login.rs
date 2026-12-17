@@ -179,6 +179,7 @@ pub async fn cmd_login(
     tenant: Option<Tenant>,
     registry_flag: Option<Registry>,
     base_url_flag: Option<Url>,
+    oauth_flag: bool,
     current_settings: &Settings,
     output: OutputOptions,
 ) -> Result<()> {
@@ -186,6 +187,7 @@ pub async fn cmd_login(
         tenant,
         registry_flag,
         base_url_flag,
+        oauth_flag,
         current_settings,
         output,
         &InquirePrompter,
@@ -197,11 +199,17 @@ async fn do_cmd_login(
     tenant: Option<Tenant>,
     registry_flag: Option<Registry>,
     base_url_flag: Option<Url>,
+    oauth_flag: bool,
     current_settings: &Settings,
     OutputOptions { verbose, .. }: OutputOptions,
     prompter: &impl Prompter,
 ) -> Result<()> {
     let interactive = prompter.is_interactive();
+    let method = match (oauth_flag, interactive) {
+        (true, _) => LoginMethod::OAuth,
+        (false, true) => LoginMethod::Menu,
+        (false, false) => LoginMethod::Ambient,
+    };
     // The global file alone, which login writes. A fault in it fails login
     // before any prompt or request, also when the environment or a named
     // settings file hides it from `current_settings`.
@@ -213,7 +221,11 @@ async fn do_cmd_login(
             return Err(user_error(
                 "login needs a tenant, and cannot ask for one without a terminal",
             )
-            .suggestion("run `snouty login --tenant <tenant>`"));
+            .suggestion(if oauth_flag {
+                "run `snouty login --tenant <tenant> --oauth`"
+            } else {
+                "run `snouty login --tenant <tenant>`"
+            }));
         }
         None => prompter.input(
             "What Antithesis tenant would you like to use?",
@@ -233,31 +245,46 @@ async fn do_cmd_login(
 
     let tenant_url = TenantUrl::new(current_settings, &tenant_to_use, base_url_flag);
 
-    let new_credentials = if interactive {
-        let client = HttpClient::new(current_settings, verbose)?;
-        prompt_for_auth(
-            prompter,
-            &client,
-            &tenant_url,
-            stored.as_ref().map(Tagged::value),
-        )
-        .await?
-    } else {
-        warn!(
-            "Cannot collect credentials unless running in a TTY. Please provide credentials via environment variables or rerun `snouty login` in an interactive session"
-        );
-        None
+    let new_credentials = match method {
+        LoginMethod::Menu => {
+            let client = HttpClient::new(current_settings, verbose)?;
+            prompt_for_auth(
+                prompter,
+                &client,
+                &tenant_url,
+                stored.as_ref().map(Tagged::value),
+            )
+            .await?
+        }
+        LoginMethod::OAuth => {
+            let client = HttpClient::new(current_settings, verbose)?;
+            Some(sign_in_with_oauth(&client, &tenant_url).await?)
+        }
+        LoginMethod::Ambient => {
+            warn!(
+                "Cannot collect credentials unless running in a TTY. Please provide credentials via environment variables or rerun `snouty login` in an interactive session"
+            );
+            None
+        }
     };
 
     let reported = fetch_registry(
         current_settings,
         &tenant_url,
         new_credentials.as_ref(),
-        interactive,
+        method,
         verbose,
     )
     .await?;
-    let suggestion = "run `snouty login --registry <registry>`";
+    let suggestion = match method {
+        LoginMethod::OAuth => format!(
+            "run `{} --registry <registry>`",
+            tenant_url.oauth_login_command()
+        ),
+        LoginMethod::Menu | LoginMethod::Ambient => {
+            "run `snouty login --registry <registry>`".to_owned()
+        }
+    };
     let saved_registry = registry_of_tenant(current_settings, &tenant_to_use);
     let (registry_to_use, custom) = match (registry_flag, reported) {
         // --registry takes the place of the registry that the tenant reports.
@@ -266,7 +293,7 @@ async fn do_cmd_login(
             let reported = reported
                 .registry_url
                 .parse::<Registry>()
-                .map_err(|err| user_error(err.to_string()).suggestion(suggestion))?;
+                .map_err(|err| user_error(err.to_string()).suggestion(suggestion.clone()))?;
             let custom = registry_of_tenant(&saved, &tenant_to_use)
                 .filter(|registry| **registry != reported)
                 .cloned();
@@ -431,6 +458,16 @@ impl<'a> TenantUrl<'a> {
         }
     }
 
+    /// The `snouty login --oauth` command that signs in at this URL again.
+    fn oauth_login_command(&self) -> String {
+        let mut args = vec!["snouty", "login", "--tenant", &**self.tenant];
+        if matches!(self.source, TenantUrlSource::Flag) {
+            args.extend(["--base-url", &self.url]);
+        }
+        args.push("--oauth");
+        shlex::try_join(args).expect("a tenant and a URL hold no NUL")
+    }
+
     /// `err` as the error of a URL that login cannot reach, or `None` for any
     /// other error. A URL that does not parse or a connect error, which
     /// includes a connect timeout, most often means a misspelled tenant or
@@ -461,8 +498,8 @@ impl<'a> TenantUrl<'a> {
 /// Check `new_credentials`, or else the credential that later commands use,
 /// with `GET /api/version` at `tenant_url`, then get the registry from
 /// `GET /api/v0/registry`. `None` means that the tenant does not report its
-/// registry. `interactive` picks the next step for a credential that login
-/// itself can replace.
+/// registry. `method` picks the next step for a credential that login itself
+/// can replace.
 ///
 /// The registry endpoint cannot check the credential: release 66 answers 403
 /// for it with a valid credential.
@@ -470,19 +507,23 @@ async fn fetch_registry(
     settings: &Settings,
     tenant_url: &TenantUrl<'_>,
     new_credentials: Option<&PersistableCredentials>,
-    interactive: bool,
+    method: LoginMethod,
     verbose: bool,
 ) -> Result<Option<RegistryResponse>> {
     let tenant = tenant_url.tenant;
-    // Login can replace only a credential that it stores, and only at a
-    // terminal.
-    let login_again = if interactive {
-        "run `snouty login` again, and enter an API key or sign in with single sign-on"
-    } else if in_github_actions() {
-        no_credentials_suggestion(true)
-    } else {
-        "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal"
+    // Login can replace only a credential that it stores.
+    let login_again = match method {
+        LoginMethod::Menu => {
+            "run `snouty login` again, and enter an API key or sign in with single sign-on"
+                .to_owned()
+        }
+        LoginMethod::OAuth => format!("run `{}` again", tenant_url.oauth_login_command()),
+        LoginMethod::Ambient if in_github_actions() => no_credentials_suggestion(true).to_owned(),
+        LoginMethod::Ambient => {
+            "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal".to_owned()
+        }
     };
+
     let nothing_to_check = || {
         user_error(format!(
             "login needs an API key or a single sign-on to check with `{tenant}`"
@@ -525,7 +566,7 @@ async fn fetch_registry(
             .map_err(|err| match api_error_status(&err) {
                 Some(status) if rejects_credential(status) => {
                     user_error(format!("`{tenant}` did not accept the credential"))
-                        .suggestion(env_next_step.unwrap_or_else(|| login_again.to_owned()))
+                        .suggestion(env_next_step.unwrap_or_else(|| login_again.clone()))
                 }
                 _ => tenant_url.unreachable(&err).unwrap_or(err),
             })?;
@@ -635,6 +676,35 @@ impl std::fmt::Display for AuthSetupType {
             AuthSetupType::OAuth => f.write_str("Single sign-on (OAuth)"),
         }
     }
+}
+
+/// How login gets the credential that it checks.
+#[derive(Clone, Copy)]
+enum LoginMethod {
+    /// Ask at the terminal: single sign-on or an API key.
+    Menu,
+    /// Sign in with single sign-on, and ask nothing (`--oauth`).
+    OAuth,
+    /// Store nothing, and check the credential that other commands use.
+    Ambient,
+}
+
+/// The next step when a tenant offers no single sign-on to the CLI.
+const NO_SSO_NEXT_STEP: &str =
+    "set ANTITHESIS_API_KEY, or run `snouty login` in a terminal and enter an API key";
+
+/// Signs in with single sign-on at `tenant_url`, without a prompt.
+async fn sign_in_with_oauth(
+    client: &HttpClient,
+    tenant_url: &TenantUrl<'_>,
+) -> Result<PersistableCredentials> {
+    let config = fetch_cli_config(client, &tenant_url.url, OAUTH_HTTP_TIMEOUT)
+        .await
+        .map_err(|err| match tenant_url.unreachable(&err) {
+            Some(unreachable) => unreachable,
+            None => err.suggestion(NO_SSO_NEXT_STEP),
+        })?;
+    complete_oauth_login(client, &tenant_url.url, &config).await
 }
 
 /// Returns the credential to store, or `None` when the user skips, keeps
@@ -892,7 +962,7 @@ async fn bind_callback_listener(config: &CliOAuthConfig) -> Result<CallbackListe
         CliOAuthConfig::Disabled => Err(user_error(
             "this tenant has not enabled OAuth login for the CLI",
         )
-        .suggestion("choose API key authentication instead")),
+        .suggestion(NO_SSO_NEXT_STEP)),
         CliOAuthConfig::Ephemeral => {
             // Let the OS assign the port on IPv4, then mirror it onto IPv6.
             let v4 = TcpListener::bind(("127.0.0.1", 0))
@@ -1713,6 +1783,7 @@ mod tests {
             None,
             None,
             None,
+            false,
             settings,
             OutputOptions::default(),
             prompter,
@@ -1731,6 +1802,7 @@ mod tests {
             Some("mytenant".parse().unwrap()),
             registry.map(|registry| registry.parse().unwrap()),
             None,
+            false,
             settings,
             OutputOptions::default(),
             prompter,
@@ -1912,6 +1984,7 @@ mod tests {
                 Some("mytenant".parse()?),
                 None,
                 None,
+                false,
                 &settings,
                 OutputOptions::default(),
                 &prompter,
@@ -1947,6 +2020,7 @@ mod tests {
             Some("mytenant".parse()?),
             None,
             None,
+            false,
             &settings,
             OutputOptions::default(),
             &prompter,
@@ -2538,6 +2612,38 @@ mod tests {
             prompter.prompts().last().map(String::as_str),
             Some("Replace your stored API key?")
         );
+        assert_eq!(env.credentials(), seeded);
+        Ok(())
+    }
+
+    /// `--oauth` asks nothing, and fails before it saves anything when the
+    /// tenant has not enabled single sign-on.
+    #[tokio::test]
+    async fn login_with_the_oauth_flag_fails_without_single_sign_on() -> Result<()> {
+        let env = LoginEnv::new();
+        let seeded = api_key_credentials(FAKE_API_KEY_A);
+        env.seed(".config/snouty/credentials.toml", &seeded);
+        let settings = env.resolve_settings()?;
+        let prompter = Script::default().build();
+
+        let err = do_cmd_login(
+            Some("mytenant".parse()?),
+            None,
+            None,
+            true,
+            &settings,
+            OutputOptions::default(),
+            &prompter,
+        )
+        .await
+        .expect_err("a tenant without single sign-on");
+
+        assert!(
+            err.to_string().contains("has not enabled OAuth login"),
+            "{err:#}"
+        );
+        assert!(prompter.prompts().is_empty(), "{:?}", prompter.prompts());
+        assert_eq!(env.settings(), "");
         assert_eq!(env.credentials(), seeded);
         Ok(())
     }

@@ -6132,7 +6132,7 @@ def run_tty_story(sn: Snouty, story: Story) -> StoryRun:
     try:
         _write_seed_files(home, story.seed_files)
 
-        # Pin HOME, clear XDG_CONFIG_HOME (snouty treats empty as unset), and
+        # Pin HOME, clear XDG_CONFIG_HOME and SNOUTY_CONFIG_DIR, and
         # drop any ambient ANTITHESIS_* credentials, so the story shows the state
         # it seeded rather than the operator's own and no real secret can reach a
         # captured file. TERM names a terminal `inquire` can draw on.
@@ -6141,6 +6141,7 @@ def run_tty_story(sn: Snouty, story: Story) -> StoryRun:
                 "HOME": str(home),
                 "TERM": "xterm-256color",
                 "XDG_CONFIG_HOME": None,
+                "SNOUTY_CONFIG_DIR": None,
                 **_no_ambient_antithesis_env(),
                 **(story.env or {}),
             }
@@ -6177,6 +6178,7 @@ def _run_isolated_story(sn: Snouty, story: Story) -> StoryRun:
         env = {
             **(story.env or {}),
             "XDG_CONFIG_HOME": str(home / ".config"),
+            "SNOUTY_CONFIG_DIR": None,
             # The operator's own settings file stays out too.
             "SNOUTY_SETTINGS_PATH": None,
         }

@@ -25,6 +25,8 @@ pub use choice::{ContainerEngine, UpdateChannel};
 pub use show::cmd_settings_show;
 
 pub const SNOUTY_SETTINGS_PATH_VAR_NAME: &str = "SNOUTY_SETTINGS_PATH";
+/// The global settings directory, in place of `$XDG_CONFIG_HOME/snouty`.
+pub const SNOUTY_CONFIG_DIR_VAR_NAME: &str = "SNOUTY_CONFIG_DIR";
 pub const ANTITHESIS_TENANT_VAR_NAME: &str = "ANTITHESIS_TENANT";
 pub const ANTITHESIS_REGISTRY_VAR_NAME: &str = "ANTITHESIS_REGISTRY";
 /// An alias for [`ANTITHESIS_REGISTRY_VAR_NAME`].
@@ -68,11 +70,15 @@ fn xdg_base(xdg_dir: Option<String>, home: Option<String>, home_subdir: &str) ->
     Some(base.join("snouty"))
 }
 
-/// Directory holding the global settings file: `$XDG_CONFIG_HOME/snouty`,
-/// falling back to `$HOME/.config/snouty`. `None` only when neither
-/// `XDG_CONFIG_HOME` nor `HOME` is set (e.g. Windows).
+/// Directory holding the global settings file: `$SNOUTY_CONFIG_DIR`, else
+/// `$XDG_CONFIG_HOME/snouty`, else `$HOME/.config/snouty`. `None`
+/// only when none of them is set (e.g. Windows).
 pub fn global_settings_dir() -> Option<PathBuf> {
-    xdg_snouty_dir("XDG_CONFIG_HOME", ".config")
+    env::var(SNOUTY_CONFIG_DIR_VAR_NAME)
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .or_else(|| xdg_snouty_dir("XDG_CONFIG_HOME", ".config"))
 }
 
 pub fn cache_dir() -> Option<PathBuf> {
@@ -104,6 +110,9 @@ pub struct Settings {
     update_channel: Option<Tagged<UpdateChannel, SettingSource>>,
     api_cache_max_file_size: Option<Tagged<u64, SettingSource>>,
     files: Vec<KnownPath>,
+    /// The settings file that `--settings` or `SNOUTY_SETTINGS_PATH` names,
+    /// absolute, also when it is the global settings file.
+    named_file: Option<PathBuf>,
 }
 
 /// Where a setting's value comes from: the place to change it.
@@ -240,6 +249,7 @@ impl SettingsSources {
                 parse_byte_size,
             )?,
             files: self.files().map(|file| file.path.clone()).collect(),
+            named_file: None,
         })
     }
 }
@@ -269,7 +279,11 @@ impl Settings {
             Some(path) => Some(path),
             None => env::var(SNOUTY_SETTINGS_PATH_VAR_NAME)?.map(PathBuf::from),
         };
-        SettingsSources::from_ambient(settings_path.as_deref())?.resolve()
+        let mut settings = SettingsSources::from_ambient(settings_path.as_deref())?.resolve()?;
+        // `from_ambient` found the file, so the path canonicalizes.
+        settings.named_file =
+            settings_path.map(|path| KnownPath::new(KnownPathKind::Explicit, &path).path);
+        Ok(settings)
     }
 
     /// The resolved tenant, or `None` if unset.
@@ -333,6 +347,12 @@ impl Settings {
     /// The settings files that snouty read, most specific first.
     pub fn files(&self) -> &[KnownPath] {
         &self.files
+    }
+
+    /// The absolute path of the settings file that `--settings` or
+    /// `SNOUTY_SETTINGS_PATH` names, if any.
+    pub fn settings_file(&self) -> Option<&Path> {
+        self.named_file.as_deref()
     }
 
     /// The settings that the global settings file alone gives, without the

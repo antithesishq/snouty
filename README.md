@@ -114,7 +114,7 @@ Snouty can be configured interactively via `snouty login`.
 
 Run `snouty settings show` at any point to see what snouty resolves and which settings files it reads. Run `snouty doctor` to check that your environment works.
 
-Settings are stored in `~/.config/snouty/settings.toml` (or `$XDG_CONFIG_HOME/snouty/settings.toml` if set)
+Settings are stored in `settings.toml` in the global settings directory: `$SNOUTY_CONFIG_DIR`, else `$XDG_CONFIG_HOME/snouty`, else `~/.config/snouty`.
 
 ```toml
 tenant = "your-tenant"
@@ -144,6 +144,7 @@ These environment variables have no settings key:
 | `ANTITHESIS_GITHUB_TOKEN`                    | A GitHub token that can write commit statuses. Used by `snouty launch` to update the commit status with the Run results. |
 | `ANTITHESIS_EXTRA_HEADERS`                   | Headers to add to every API request, one `Name: value` pair per line. For example, `X-Proxy-Token: abc123` for a proxy that expects its own header. |
 | `SNOUTY_SETTINGS_PATH`                       | A settings file that overrides the global settings file. The file must exist.                                  |
+| `SNOUTY_CONFIG_DIR`                          | The global settings directory, which holds `settings.toml` and `credentials.toml`. |
 | `SNOUTY_DISABLE_KEYCHAIN_CREDENTIAL_STORAGE` | On macOS, set to `1` to store credentials in a file, not in the keychain.                                        |
 
 ### Docker credential helper

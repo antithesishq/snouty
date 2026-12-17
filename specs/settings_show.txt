@@ -53,9 +53,22 @@ stdout '"registry": "registry.example.com/staging"'
 stdout '"api_cache_max_file_size": 1000'
 stdout '(?s)"files": \[.*"type": "explicit",\n +"path": "/[^\n]*/chosen\.toml".*"type": "global",\n +"path": "/[^\n]*/cfg/snouty/settings\.toml".*"type": "credentials",\n +"path": "/[^\n]*/cfg/snouty/credentials\.toml"'
 
+# 6. SNOUTY_CONFIG_DIR names the global settings dir in place of
+#    XDG_CONFIG_HOME, and an empty value is unset.
+set-env SNOUTY_CONFIG_DIR ${WORK}/other
+snouty settings show
+stdout '(?s)^global +/[^\n]*/other/settings\.toml\ncredentials +/[^\n]*/other/credentials\.toml$'
+env SNOUTY_CONFIG_DIR=
+snouty settings show
+stdout '^global +/[^\n]*/cfg/snouty/settings\.toml$'
+
 -- cfg/snouty/settings.toml --
 registry = "global-registry"
 -- credentials.toml --
 [default]
 -- chosen.toml --
 registry = "registry.example.com/staging"
+-- other/settings.toml --
+registry = "other-registry"
+-- other/credentials.toml --
+[default]

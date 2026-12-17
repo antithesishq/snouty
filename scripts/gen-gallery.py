@@ -2225,6 +2225,25 @@ def coverage_json(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
     )
 
 
+def coverage_lcov(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
+    """An LCOV tracefile: records that each open with `SF:` and close with
+    `end_of_record`, with `DA:<line>,<0|1>` lines and their `LF`/`LH` counts,
+    then a status line on stderr."""
+    records = re.findall(r"^SF:.+?^end_of_record$", sr.result.stdout, re.M | re.S)
+    bad = []
+    for record in records:
+        hits = re.findall(r"^DA:\d+,([01])$", record, re.M)
+        lf = re.search(r"^LF:(\d+)$", record, re.M)
+        lh = re.search(r"^LH:(\d+)$", record, re.M)
+        if not (lf and lh and int(lf[1]) == len(hits) and int(lh[1]) == hits.count("1")):
+            bad.append(record.splitlines()[0])
+    status = re.search(
+        r"^\S+ locations? · \d+\.\d% reached · run ", sr.result.stderr, re.M
+    )
+    ok = sr.result.ok and bool(records) and not bad and bool(status)
+    return (ok, f"{len(records)} records, {len(bad)} bad counts, status={bool(status)}")
+
+
 def all_launcher(value: str):
     def chk(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
         rows = sr.rows or []
@@ -4321,6 +4340,18 @@ def build_final_stories(x: GalleryRun, f: FinalCaptures) -> list[Story]:
             "line.",
             ["--json", "runs", "coverage", x.run, "--rollup", "function"],
             coverage_json,
+            json_capable=False,
+        ),
+        Story(
+            "runs-coverage-run--lcov",
+            "Browse my run's coverage in my coverage tools",
+            "I want my run's coverage as an LCOV file, so I can render it with genhtml or upload "
+            "it with my unit-test coverage.",
+            "An LCOV tracefile on stdout: a record per source file, each with its `FN`/`FNDA` "
+            "function lines, then `DA` line hits of 0 or 1 and the `LF`/`LH` counts. The paths "
+            "are as the build recorded them. A status line on stderr.",
+            ["runs", "coverage", x.run, "--lcov"],
+            coverage_lcov,
             json_capable=False,
         ),
         _help_story(

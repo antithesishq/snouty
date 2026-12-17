@@ -11,7 +11,7 @@ Give this prompt to your coding agent:
 ```text
 Set up Antithesis testing for this project.
 1. Install snouty (https://github.com/antithesishq/snouty) and the Antithesis plugin (https://github.com/antithesishq/antithesis-plugin).
-2. Ask me for my Antithesis tenant, run `snouty login --tenant <tenant> --oauth` in the background, and ask me to sign in in my browser on this machine. It waits 5 minutes for me. If my tenant has no single sign-on, ask me to run `snouty login` in my own terminal. Then run `snouty doctor`.
+2. Ask me for my Antithesis tenant. If I have a browser on this machine, run `snouty login --tenant <tenant> --oauth` in the background, and ask me to sign in. It waits 5 minutes for me. On a headless machine, such as a server or a sandbox, or if my tenant has no single sign-on, ask me for an API key: I set ANTITHESIS_API_KEY, or I run `snouty login` in my own terminal and enter the key. Then run `snouty doctor`.
 3. Use the plugin to write and test an Antithesis workload for this system.
 4. Walk me through using `snouty` to analyze and debug this system.
 ```

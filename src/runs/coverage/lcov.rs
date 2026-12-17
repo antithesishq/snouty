@@ -25,8 +25,6 @@ struct Record<'a> {
     functions: BTreeMap<(Option<&'a str>, &'a str), (i64, bool)>,
 }
 
-/// A function's name in LCOV: with its class, when the API gives one, as
-/// `Class.method`.
 fn function_name(class: Option<&str>, function: &str) -> String {
     match class {
         Some(class) => format!("{class}.{function}"),

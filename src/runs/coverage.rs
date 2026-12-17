@@ -786,8 +786,8 @@ fn by_module(
     })
 }
 
-/// The locations of each module, by module: a request for each module ID,
-/// or `None` for every module.
+/// Each module's locations: a request for each module ID, or `None` for
+/// every module.
 fn module_locations<'a>(
     api: &'a AntithesisApi,
     run_id: &'a str,
@@ -802,8 +802,6 @@ fn module_locations<'a>(
     by_module(locations)
 }
 
-/// The note that a module of a catalog without source files needs a build
-/// with debug info.
 fn note_without_positions(module_id: &str) {
     eprintln!(
         "module {} has no source positions, so build it with debug info: \
@@ -812,7 +810,6 @@ fn note_without_positions(module_id: &str) {
     );
 }
 
-/// The status line, and on a run in progress, a note to re-run the command.
 fn print_status(counts: Counts, status: &RunStatus) {
     eprintln!(
         "{} · {} reached · run {}",
@@ -825,9 +822,8 @@ fn print_status(counts: Counts, status: &RunStatus) {
     }
 }
 
-/// Write each module's locations to stdout as LCOV. A module whose
-/// locations have no file and line has no record: a note on stderr says
-/// that it lacks debug info, or a catalog, which names its functions.
+/// Write each module's locations to stdout as LCOV, then the status line
+/// to stderr.
 async fn write_lcov(
     modules: impl Stream<Item = Result<Vec<Location>>>,
     status: &RunStatus,
@@ -843,6 +839,8 @@ async fn write_lcov(
             continue;
         }
         let module_id = &locations[0].module_id;
+        // The catalog names the functions, so a module with names but no
+        // positions lacks debug info.
         if locations.iter().any(|location| location.function.is_some()) {
             note_without_positions(module_id);
         } else {

@@ -28,8 +28,8 @@ pub(super) struct Example {
 /// Parses each snouty command of `text`. An example can span lines, each but the last
 /// ending in `\`.
 pub(super) fn parse(text: &str) -> askama::Result<Example> {
-    let words = shlex::split(&join_lines(text))
-        .ok_or_else(|| error(format!("{text}: not shell words")))?;
+    let words =
+        shlex::split(&join_lines(text)).ok_or_else(|| error(format!("{text}: not shell words")))?;
     let mut commands = words
         .split(|word| is_shell_operator(word))
         .filter_map(snouty_argv);
@@ -57,14 +57,13 @@ fn join_lines(text: &str) -> String {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
+            (None, '\\') if chars.as_str().starts_with('\n') => {
+                chars.next();
+                out.push(' ');
+            }
             (None | Some('"'), '\\') => {
-                let next = chars.next();
-                if quote.is_none() && next == Some('\n') {
-                    out.push(' ');
-                } else {
-                    out.push(c);
-                    out.extend(next);
-                }
+                out.push(c);
+                out.extend(chars.next());
             }
             (None, '\'' | '"') => {
                 quote = Some(c);
@@ -364,11 +363,10 @@ mod tests {
     #[test]
     fn a_continuation_joins_lines_only_outside_quotes() {
         let text = "snouty runs list \\\n    --launcher \"a\\\\\n\" \\\n    --limit 5";
-        let launcher = "a\\\n";
         let example = parse(text).unwrap();
         assert_eq!(
             from_command_line(&example.matches, "launcher"),
-            Some(vec![launcher.to_owned()])
+            Some(vec!["a\\\n".to_owned()])
         );
         assert_eq!(
             from_command_line(&example.matches, "limit"),

@@ -1,0 +1,29 @@
+---
+source: tests/help_snapshots.rs
+---
+Print the latest version of the Antithesis plugin
+
+The latest version is the release that GitHub marks as the latest, which is
+never a pre-release.
+
+Compare the version with the version of the installed plugin, and run
+`plugin install` to update it.
+
+Examples:
+  snouty plugin version
+
+Usage: snouty plugin version [OPTIONS]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Print one JSON object
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

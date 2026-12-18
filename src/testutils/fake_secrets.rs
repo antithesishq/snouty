@@ -78,6 +78,8 @@ fake_secrets! {
         FAKE_OIDC_TOKEN = "fake-oidc-token";
         /// An `antithesis.integrations.github.token` launch parameter.
         FAKE_GITHUB_TOKEN = "fake-github-token";
+        /// A token for the GitHub API, as `GH_TOKEN` holds.
+        FAKE_GH_TOKEN = "fake-gh-token";
         /// A session cookie.
         FAKE_SESSION_COOKIE = "fake-session-cookie";
     }

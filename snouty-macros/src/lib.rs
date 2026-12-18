@@ -135,7 +135,7 @@ fn expand(args: &Args, func: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
 
     let lookup = match args.mode {
         Mode::Value => quote! { self.cache.lookup_value(&__cache_key).await },
-        Mode::Stream => quote! { self.cache.lookup_stream(&__cache_key).await },
+        Mode::Stream => quote! { self.cache.lookup_stream(&__cache_key) },
     };
     // The cache itself honors the tag: store_value stores only a Cacheable
     // value, and store_stream tees only a Cacheable stream.

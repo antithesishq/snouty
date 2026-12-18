@@ -15,6 +15,7 @@ stdout '^https_proxy +not set$'
 stdout '^container_engine +auto-detect$'
 stdout '^update_channel +stable$'
 stdout '^api_cache_max_file_size +100\.0 MiB$'
+stdout '^api_cache_max_size +1\.0 GiB$'
 stdout '^files: none$'
 ! stderr 'warning'
 
@@ -23,12 +24,14 @@ stdout '^files: none$'
 env ANTITHESIS_TENANT=acme
 env ANTITHESIS_HTTPS_PROXY=http://proxy.example.com:3128
 env SNOUTY_API_CACHE_MAX_FILE_SIZE=1000
+env SNOUTY_API_CACHE_MAX_SIZE=1024
 snouty --settings chosen.toml settings show
 stdout '^tenant +acme$'
 stdout '^registry +registry\.example\.com/staging$'
 stdout '^base_url +https://acme\.antithesis\.com/$'
 stdout '^https_proxy +http://proxy\.example\.com:3128/$'
 stdout '^api_cache_max_file_size +1000 B$'
+stdout '^api_cache_max_size +1\.0 KiB$'
 
 # 3. The text output is a table of the settings files that snouty read:
 #    the named file, which overrides the global one, then the global file.
@@ -51,6 +54,7 @@ stdout '"tenant": "acme"'
 stdout '"registry": "registry.example.com/staging"'
 ! stdout '"profile"'
 stdout '"api_cache_max_file_size": 1000'
+stdout '"api_cache_max_size": 1024'
 stdout '(?s)"files": \[.*"type": "explicit",\n +"path": "/[^\n]*/chosen\.toml".*"type": "global",\n +"path": "/[^\n]*/cfg/snouty/settings\.toml".*"type": "credentials",\n +"path": "/[^\n]*/cfg/snouty/credentials\.toml"'
 
 # 6. SNOUTY_CONFIG_DIR names the global settings dir in place of

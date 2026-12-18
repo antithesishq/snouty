@@ -46,6 +46,11 @@
 //! A body file is synced before its rename into `data/`, and `data/` after,
 //! so a row never names a file that a power loss truncated. A reader gets an
 //! open [`File`], which stays readable after the entry is evicted.
+//!
+//! The cache needs a filesystem whose locks work between all the processes
+//! that share it: SQLite relies on them as much as the body files do. A
+//! network filesystem whose locks are local to each host, or a cache
+//! directory shared by processes on several hosts, is not supported.
 
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, Write as _};

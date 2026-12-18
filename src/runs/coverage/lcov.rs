@@ -11,10 +11,15 @@
 //!
 //! A location without a file or a line has no place in LCOV, and is left
 //! out. A file in two modules gets a record in each, which LCOV tools merge.
+//! The `lcov` crate writes the records.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::PathBuf;
+
+use lcov::Report;
+use lcov::report::section::function::{self, Functions};
+use lcov::report::section::{self, line};
 
 use crate::api::LocationCoverage as Location;
 use crate::render::sanitize;
@@ -22,7 +27,7 @@ use crate::render::sanitize;
 /// A line strictly inside a location, by the narrowest such location.
 struct Inside {
     /// The location's number of lines, less one.
-    span: i64,
+    span: u32,
     hit: bool,
 }
 
@@ -39,37 +44,49 @@ impl Line {
     }
 }
 
-struct Function {
-    first_line: i64,
-    hit: bool,
-}
-
 /// The lines and functions of one file.
 #[derive(Default)]
-struct Record<'a> {
-    lines: BTreeMap<i64, Line>,
-    /// By name, with the class, if any, as `Class.method`.
-    functions: BTreeMap<Cow<'a, str>, Function>,
+struct File {
+    lines: BTreeMap<u32, Line>,
+    functions: Functions,
+}
+
+/// A function's name: with the class, if any, as `Class.method`.
+fn function_name(location: &Location, function: &str) -> String {
+    let name = match location.class.as_deref() {
+        Some(class) if !class.is_empty() => format!("{class}.{function}"),
+        _ => function.to_string(),
+    };
+    // lcov 1.x ends a name at its first comma, and a demangled name can
+    // hold one, as in `Box<dyn Fn(A, B)>`.
+    sanitize(&name).replace(',', ";")
 }
 
 /// Write a record for each file of a module's `locations`. Returns whether
 /// any location had a file and a line.
 pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<bool> {
-    let mut records: BTreeMap<&str, Record> = BTreeMap::new();
+    let mut files: BTreeMap<&str, File> = BTreeMap::new();
     for location in locations {
-        let (Some(file), Some(begin)) = (location.file.as_deref(), location.begin_line) else {
+        let Some(file) = location.file.as_deref() else {
             continue;
         };
         // DWARF gives line 0 to code that has no source line.
-        if begin < 1 {
+        let Some(begin) = location
+            .begin_line
+            .and_then(|line| u32::try_from(line).ok())
+            .filter(|&line| line > 0)
+        else {
             continue;
-        }
+        };
+        let end = location
+            .end_line
+            .and_then(|line| u32::try_from(line).ok())
+            .map_or(begin, |end| end.max(begin));
         let hit = location.first_reached.is_some();
-        let end = location.end_line.unwrap_or(begin).max(begin);
         let span = end - begin;
-        let record = records.entry(file).or_default();
+        let file = files.entry(file).or_default();
         for number in begin..=end {
-            let line = record.lines.entry(number).or_default();
+            let line = file.lines.entry(number).or_default();
             if number == begin || number == end {
                 line.edge_hit |= hit;
             } else if line.inside.as_ref().is_none_or(|inside| span < inside.span) {
@@ -77,49 +94,46 @@ pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<
             }
         }
         if let Some(function) = location.function.as_deref() {
-            let name = match location.class.as_deref() {
-                Some(class) if !class.is_empty() => Cow::Owned(format!("{class}.{function}")),
-                _ => Cow::Borrowed(function),
+            let key = function::Key {
+                name: function_name(location, function),
             };
-            let function = record.functions.entry(name).or_insert(Function {
-                first_line: begin,
-                hit: false,
+            let function = file.functions.entry(key).or_insert(function::Value {
+                start_line: Some(begin),
+                count: 0,
             });
-            function.first_line = function.first_line.min(begin);
-            function.hit |= hit;
+            function.start_line = function.start_line.map(|line| line.min(begin));
+            function.count = function.count.max(u64::from(hit));
         }
     }
-    for (file, record) in &records {
-        writeln!(out, "SF:{}", sanitize(file))?;
-        let mut functions: Vec<(String, &Function)> = record
-            .functions
-            .iter()
-            // lcov 1.x ends a name at its first comma, and a demangled name
-            // can hold one, as in `Box<dyn Fn(A, B)>`.
-            .map(|(name, function)| (sanitize(name).replace(',', ";"), function))
+    let placed = !files.is_empty();
+    let mut report = Report::new();
+    for (path, file) in files {
+        let lines = file
+            .lines
+            .into_iter()
+            .map(|(number, line)| {
+                let value = line::Value {
+                    count: u64::from(line.hit()),
+                    checksum: None,
+                };
+                (line::Key { line: number }, value)
+            })
             .collect();
-        functions.sort_by(|(a, a_fn), (b, b_fn)| (a_fn.first_line, a).cmp(&(b_fn.first_line, b)));
-        for (name, function) in &functions {
-            writeln!(out, "FN:{},{name}", function.first_line)?;
-        }
-        for (name, function) in &functions {
-            writeln!(out, "FNDA:{},{name}", u8::from(function.hit))?;
-        }
-        let hit_functions = functions
-            .iter()
-            .filter(|(_, function)| function.hit)
-            .count();
-        writeln!(out, "FNF:{}", functions.len())?;
-        writeln!(out, "FNH:{hit_functions}")?;
-        for (number, line) in &record.lines {
-            writeln!(out, "DA:{number},{}", u8::from(line.hit()))?;
-        }
-        let hit_lines = record.lines.values().filter(|line| line.hit()).count();
-        writeln!(out, "LF:{}", record.lines.len())?;
-        writeln!(out, "LH:{hit_lines}")?;
-        writeln!(out, "end_of_record")?;
+        let key = section::Key {
+            test_name: String::new(),
+            source_file: PathBuf::from(sanitize(path)),
+        };
+        let value = section::Value {
+            functions: file.functions,
+            lines,
+            ..section::Value::default()
+        };
+        report.sections.insert(key, value);
     }
-    Ok(!records.is_empty())
+    for record in report.into_records() {
+        writeln!(out, "{record}")?;
+    }
+    Ok(placed)
 }
 
 #[cfg(test)]
@@ -170,8 +184,8 @@ mod tests {
         assert!(any);
         assert_eq!(
             out,
-            "SF:a.rs\nFN:1,f\nFNDA:1,f\nFNF:1\nFNH:1\nDA:1,1\nLF:1\nLH:1\nend_of_record\n\
-             SF:b.go\nFN:3,main\nFN:7,Worker.Spin\nFNDA:0,main\nFNDA:1,Worker.Spin\n\
+            "TN:\nSF:a.rs\nFN:1,f\nFNDA:1,f\nFNF:1\nFNH:1\nDA:1,1\nLF:1\nLH:1\nend_of_record\n\
+             TN:\nSF:b.go\nFN:3,main\nFN:7,Worker.Spin\nFNDA:0,main\nFNDA:1,Worker.Spin\n\
              FNF:2\nFNH:1\nDA:3,0\nDA:7,1\nDA:8,1\nDA:9,1\nDA:10,0\nLF:5\nLH:3\n\
              end_of_record\n"
         );

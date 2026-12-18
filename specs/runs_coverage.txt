@@ -106,3 +106,10 @@ stderr 'the server reported an error mid-stream: mock stream failure'
 
 ! snouty runs coverage no-such-run
 stderr 'run not found: no-such-run'
+
+# A run created before release 68.0 has no coverage, and snouty says so
+# before any request.
+! snouty --verbose runs coverage 0df9ac1f5155c14f88ea41f5ad503e07-61-1
+stderr 'run 0df9ac1f5155c14f88ea41f5ad503e07-61-1 has no coverage'
+stderr 'release 68\.0 or later'
+! stderr '^> GET'

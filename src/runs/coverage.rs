@@ -18,7 +18,6 @@ use std::iter::Sum;
 use std::ops::Add;
 use std::pin::pin;
 
-use color_eyre::Section;
 use color_eyre::eyre::{Report, Result};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
@@ -28,17 +27,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::OutputOptions;
-use crate::api::{
-    self, AntithesisApi, CoverageModule, FirstReached, LocationCoverage as Location,
-    MIN_COVERAGE_RELEASE, RunDetail,
-};
+use crate::api::{self, AntithesisApi, CoverageModule, FirstReached, LocationCoverage as Location};
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
-use crate::error::{api_error_status, user_error};
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
 
-use super::ready::{self, Needs, RetryDecision, RetryPolicy};
+use super::ready;
 use super::{READY_POLL, format_count_si, mid_stream_error, stream_error_message, terminal_width};
 
 /// One location of the stream. A `Stream_Error` line fails.
@@ -640,32 +635,6 @@ fn write_module_json(module: &Module, rollup: CoverageRollup) -> std::io::Result
     out.flush()
 }
 
-/// The locations endpoint answers 404 for a while after the run is ready. A
-/// run created before [`MIN_COVERAGE_RELEASE`] answers 404 for good. The
-/// command waits for the run once, before its first request.
-pub(super) const COVERAGE_RETRY: RetryPolicy = RetryPolicy {
-    needs: Needs::Live,
-    waiting: "waiting for the run's coverage",
-    decide: |run, err| {
-        RetryDecision::retry_if(
-            api_error_status(err) == Some(404) && run.created_on_or_after(MIN_COVERAGE_RELEASE),
-        )
-    },
-};
-
-/// Annotate a locations error for `run`: a 404 from a run that will never
-/// have coverage.
-pub(super) fn explain_coverage_error(run: &RunDetail, err: Report) -> Report {
-    if api_error_status(&err) == Some(404) && !run.created_on_or_after(MIN_COVERAGE_RELEASE) {
-        let (major, minor) = MIN_COVERAGE_RELEASE;
-        user_error(format!("run {} has no coverage locations", run.run_id)).note(format!(
-            "coverage needs a run created on release {major}.{minor} or later"
-        ))
-    } else {
-        err
-    }
-}
-
 /// The locations, which arrive by module, as one `Vec` for each module.
 /// An error fails the module that it interrupts, so a module is whole or
 /// not yielded.
@@ -719,8 +688,9 @@ pub(super) async fn cmd_runs_coverage(
         rollup,
     } = args;
     let run_id = run_id.as_str();
+    api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
-    ready::wait_until_ready(api, run_id, READY_POLL).await?;
+    let run = ready::wait_until_ready(api, run_id, READY_POLL).await?;
 
     let mut seen = HashSet::new();
     let mut requests: Vec<Option<&str>> = module_ids
@@ -732,22 +702,12 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    let locations =
-        stream::iter(requests)
-            .then(|module_id| {
-                ready::send_when_ready(
-                    api,
-                    run_id,
-                    READY_POLL,
-                    COVERAGE_RETRY,
-                    move || async move {
-                        Ok(api.get_coverage_locations(run_id, module_id).await?.untag())
-                    },
-                    explain_coverage_error,
-                )
-            })
-            .try_flatten()
-            .and_then(|line| future::ready(parse_location(line)));
+    let locations = stream::iter(requests)
+        .then(|module_id| async move {
+            Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
+        })
+        .try_flatten()
+        .and_then(|line| future::ready(parse_location(line)));
     let mut modules = pin!(by_module(locations));
     let (labels, first) = future::join(module_labels(api, run_id), modules.try_next()).await;
 
@@ -792,14 +752,13 @@ pub(super) async fn cmd_runs_coverage(
             sanitize(&module_id)
         );
     }
-    let status = api.get_run(run_id).await?.untag().status;
     eprintln!(
         "{} · {} reached · run {}",
         count(counts.total, "location"),
         counts.percent(),
-        status.words()
+        run.status.words()
     );
-    if !status.is_terminal() {
+    if !run.status.is_terminal() {
         eprintln!("the run is in progress, so re-run the command later for more coverage");
     }
     Ok(())

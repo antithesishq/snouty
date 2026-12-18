@@ -2,6 +2,7 @@
 //! token that replaces it when it expires.
 
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Arc, PoisonError, RwLock},
@@ -293,12 +294,12 @@ fn lock_dir() -> Option<PathBuf> {
 /// not UTF-8.
 fn path_lock_token(path: &Path) -> String {
     let normalized: PathBuf = path.components().collect();
-    let mut token = format!(
-        "{:x}",
-        Sha256::digest(normalized.to_string_lossy().as_bytes())
-    );
-    token.truncate(16);
-    token
+    let digest = Sha256::digest(normalized.to_string_lossy().as_bytes());
+    // The first 8 bytes, as 16 hex digits.
+    digest[..8].iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 #[cfg(test)]

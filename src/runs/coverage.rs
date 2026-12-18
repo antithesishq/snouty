@@ -680,19 +680,17 @@ fn by_module(
 }
 
 /// The name and language of each module, by ID. Without them the tree
-/// shows the IDs only, so a failure gives none.
+/// shows the IDs only, so a failure gives none. The command has already
+/// refused a run too old for coverage, and so for the module list.
 async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, CoverageModule> {
-    let labels = async {
-        api::ensure_module_list_supported(run_id)?;
-        api.stream_run_modules(run_id)
-            .map_ok(|module| (module.module_id.clone(), module))
-            .try_collect()
-            .await
-    };
-    labels.await.unwrap_or_else(|err: Report| {
-        log::debug!("no module names: {err:#}");
-        HashMap::new()
-    })
+    api.stream_run_modules(run_id)
+        .map_ok(|module| (module.module_id.clone(), module))
+        .try_collect()
+        .await
+        .unwrap_or_else(|err: Report| {
+            log::debug!("no module names: {err:#}");
+            HashMap::new()
+        })
 }
 
 pub(super) async fn cmd_runs_coverage(

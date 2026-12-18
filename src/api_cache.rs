@@ -104,10 +104,9 @@ const INLINE_MAX: usize = 128 * 1024;
 /// SQLite's page size. Larger pages suit rows that hold inline bodies.
 const PAGE_SIZE: u32 = 16 * 1024;
 
-/// [`Store::trim`] leaves alone a file in `tmp/` this young. Its writer may
-/// not have locked it yet, and on a filesystem whose locks do not exclude
-/// other processes, a write is very likely done by then.
-const TMP_GRACE: Duration = Duration::from_hours(1);
+/// [`Store::trim`] leaves alone a file in `tmp/` this young: its writer may
+/// have created it and not locked it yet.
+const TMP_GRACE: Duration = Duration::from_mins(10);
 
 /// Env var that overrides the cache directory outright (used as-is, no
 /// `snouty/api-cache-v5` suffix). This exists for test harnesses, which need

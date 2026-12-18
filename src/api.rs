@@ -81,9 +81,9 @@ pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
 /// Only a run created on this release or later has a run status stream.
 pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 
-/// Only a run created on this release or later has coverage locations: the
-/// earliest release seen to serve them (orbitinghail, release 67.6).
-pub const MIN_COVERAGE_RELEASE: (u64, u64) = (67, 6);
+/// Only a run created on this release or later has coverage. An earlier
+/// fuzzer writes reached locations only behind an internal flag.
+pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 0);
 
 /// The first tenant release whose execute-command API takes `container`.
 /// Earlier releases reject the field, and this release requires it. `runs exec`
@@ -1193,7 +1193,8 @@ impl AntithesisApi {
 
     /// The run's instrumented locations, as NDJSON `Location_Coverage`
     /// records: every location of `module_id`, or of every module. Cached as
-    /// the response headers allow.
+    /// the response headers allow. A run from [`MIN_COVERAGE_RELEASE`] on
+    /// answers from its start, so a 404 says "run not found".
     #[cached(stream)]
     pub async fn get_coverage_locations(
         &self,
@@ -1209,14 +1210,14 @@ impl AntithesisApi {
                 let policy = self.cache.headers_policy(response.headers());
                 Ok(json_lines(response.into_inner().into_inner()).with_tag(policy))
             }
-            Err(err) => Err(self.client_error(err).await),
+            Err(err) => Err(run_not_found(run_id, self.client_error(err).await)),
         }
     }
 
     /// Stream the modules that the run loaded, in the order that the server
-    /// published them. A run created before [`MIN_MODULES_RELEASE`] is
-    /// refused first (see [`ensure_module_list_supported`]). A later run can
-    /// still answer 404, so a 404 says that the run has no module list. The
+    /// published them. The caller refuses a run created before
+    /// [`MIN_MODULES_RELEASE`]. A later run can still answer 404, so a 404
+    /// says that the run has no module list. The
     /// caller reads the run first, so a run ID that names no run fails there.
     pub fn stream_run_modules<'a>(
         &'a self,
@@ -2036,6 +2037,19 @@ const MIN_PROPERTIES_VERSION: u32 = 52;
 
 /// The largest page that the module and module instance lists accept.
 const COVERAGE_PAGE_LIMIT: NonZeroU64 = NonZeroU64::new(1000).unwrap();
+
+/// Refuse a run created before [`MIN_COVERAGE_RELEASE`], before any request.
+pub fn ensure_coverage_supported(run_id: &str) -> Result<()> {
+    if run_release(run_id).is_some_and(|release| release < MIN_COVERAGE_RELEASE) {
+        let (major, minor) = MIN_COVERAGE_RELEASE;
+        return Err(
+            user_error(format!("run {run_id} has no coverage")).note(format!(
+                "coverage needs a run created on release {major}.{minor} or later"
+            )),
+        );
+    }
+    Ok(())
+}
 
 /// Refuse a run created before [`MIN_MODULES_RELEASE`], before any request.
 pub(crate) fn ensure_module_list_supported(run_id: &str) -> Result<()> {

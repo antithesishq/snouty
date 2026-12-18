@@ -105,6 +105,8 @@ _T = TypeVar("_T")
 
 # A syntactically-valid but nonexistent run id, for clean-error stories.
 UNKNOWN_RUN = "ffffffffffffffffffffffffffffffff-54-5"
+# The same, from a release that has coverage, so that runs coverage asks for it.
+UNKNOWN_COVERAGE_RUN = "ffffffffffffffffffffffffffffffff-69-0"
 # A run ID that only the `debug-bad-duration` story names, so that the guard
 # does not count another story's refused launch against it.
 DURATION_RUN = "debug-bad-duration-run"
@@ -3645,7 +3647,7 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             "Wrong run ID — coverage reports a clean error",
             "I pass a run id that doesn't exist; I want a clean error.",
             "A clean `run not found` error, not a crash or a stack trace. Exit 1.",
-            ["runs", "coverage", UNKNOWN_RUN],
+            ["runs", "coverage", UNKNOWN_COVERAGE_RUN],
             fails_with("run not found"),
             json_capable=False,
             expect_ok=False,

@@ -58,12 +58,6 @@ allow = [
 # cargo-deny reports the entry as an unmatched skip, so delete it then.
 multiple-versions = "deny"
 skip = [
-    # cacache 13.1 and ssri 9.2, both the latest, are on miette 5, thiserror 1
-    # and base64 0.21.
-    { crate = "base64@0.21", reason = "ssri, under cacache" },
-    { crate = "thiserror@1", reason = "cacache, ssri and miette 5" },
-    { crate = "thiserror-impl@1", reason = "thiserror 1" },
-    { crate = "unicode-width@0.1", reason = "miette 5, under cacache" },
     # headers 0.4 and wiremock 0.6 are on base64 0.22; snouty and reqwest are
     # on 0.23.
     { crate = "base64@0.22", reason = "headers and wiremock" },
@@ -81,9 +75,9 @@ skip = [
     { crate = "schemars@0.8", reason = "progenitor and typify, at build time" },
     { crate = "schemars_derive@0.8", reason = "schemars 0.8" },
     { crate = "serde_derive_internals@0.29", reason = "schemars_derive 0.8" },
-    # rmcp 3.9 is on sha2 0.11. cacache 13.1, ssri 9.2 and headers 0.4, all the
-    # latest, are on sha2 0.10 and digest 0.10.
-    { crate = "sha2@0.10", reason = "cacache, ssri and snouty" },
+    # rmcp 3.9 is on sha2 0.11, and snouty on sha2 0.10. headers 0.4, the
+    # latest, is on sha1 0.10 and digest 0.10.
+    { crate = "sha2@0.10", reason = "snouty" },
     { crate = "digest@0.10", reason = "sha2 0.10, sha1 and sha-1" },
     { crate = "block-buffer@0.10", reason = "digest 0.10" },
     { crate = "crypto-common@0.1", reason = "digest 0.10" },

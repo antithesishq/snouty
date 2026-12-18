@@ -8,7 +8,7 @@
 # backend. Unprefixed assertions are structural and run in both modes.
 #
 # Run-id scoped read responses may be cached under
-# $XDG_CACHE_HOME/snouty/api-cache-v4.
+# $XDG_CACHE_HOME/snouty/api-cache-v5.
 # Caching is internal and must not change command output or required arguments.
 # Two failures are retried. One is a GET that fails at the transport level
 # (connect errors, resets, DNS failures). Mutations (launch, debug, exec, and

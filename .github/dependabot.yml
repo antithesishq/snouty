@@ -25,7 +25,8 @@ updates:
       # schemars progenitor/typify resolve, which is still 0.8.
       - dependency-name: "schemars"
         versions: [">= 0.9"]
-      # cacache still uses sha2 0.10, and deny.toml rejects a second sha2.
+      # A bump to 0.11 must also drop sha2 0.10 from deny.toml's skips, so
+      # make it by hand.
       - dependency-name: "sha2"
         versions: [">= 0.11"]
   # The workflows pin each action to a commit. This entry does not update mise

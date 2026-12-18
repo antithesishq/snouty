@@ -14,35 +14,59 @@
 //!
 //! The cache lives on disk in `$XDG_CACHE_HOME/snouty`, in a directory with
 //! mode 0700, because some responses, such as logs, can hold sensitive data.
-//! It survives reboots, so each commit trims it to its size limit (see
-//! [`trim`], and [`crate::settings::Settings::api_cache_max_size`]).
+//! It survives reboots, so commits trim it to its size limit (see
+//! [`Store::trim`], and [`crate::settings::Settings::api_cache_max_size`]).
 //!
 //! The cache is infallible by construction: every cache error — unreadable
 //! entry, unwritable directory, corrupt index — degrades to a cache miss and
-//! the request goes to the server. Storage is [`cacache`], which is safe for
-//! concurrent readers and writers across processes.
+//! the request goes to the server.
 //!
 //! Keys are built from the handler's own typed parameters (see [`CacheKey`]).
 //! Values are snouty's serialization of the parsed response — a JSON object,
 //! or one JSON value per line for a stream — not the server's bytes, which is
 //! why every key carries the generated-client hash: an entry written by one
 //! build may not match the next build's types.
+//!
+//! # Storage
+//!
+//! The layout under the cache directory:
+//!
+//! - `index.db`: an SQLite database in WAL mode, with one row per entry.
+//! - `tmp/`: the bodies of writes in progress.
+//! - `data/<uuid>`: the body of an entry larger than [`INLINE_MAX`].
+//!
+//! A small body is stored in its row. A large body is a file that only its
+//! row names: there is no deduplication. Each transaction is one or two
+//! statements, and never spans file I/O, so many processes can share the
+//! cache.
+//!
+//! A writer holds an exclusive advisory lock on its body file from creation
+//! until its row commits, so [`Store::trim`] never deletes the file of a
+//! live write. The kernel releases the lock when the writer's process dies.
+//! A body file is synced before its rename into `data/`, and `data/` after,
+//! so a row never names a file that a power loss truncated. A reader gets an
+//! open [`File`], which stays readable after the entry is evicted.
 
-use std::collections::HashMap;
+use std::fs::{self, DirBuilder, File, TryLockError};
+use std::io::{self, Write as _};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
+use color_eyre::Result;
 use futures_util::StreamExt;
 use log::{debug, warn};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tempfile::NamedTempFile;
+use tokio::io::AsyncReadExt;
+use uuid::Uuid;
 
 use crate::env;
 use crate::ndjson::{JsonStream, json_lines};
@@ -55,49 +79,50 @@ pub use policy::CachePolicy;
 /// Cache directory name under snouty's cache dir. Bump the version when the
 /// on-disk format changes or admission tightens; old entries are then
 /// abandoned.
-const CACHE_DIR_NAME: &str = "api-cache-v4";
+const CACHE_DIR_NAME: &str = "api-cache-v5";
 
 /// Bodies larger than this are not cached (see
 /// [`crate::settings::Settings::api_cache_max_file_size`] to override).
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
-/// The total size of the entries that [`trim`] keeps (see
+/// The total size of the entries that [`Store::trim`] keeps (see
 /// [`crate::settings::Settings::api_cache_max_size`] to override).
 pub const DEFAULT_MAX_SIZE: u64 = 1024 * 1024 * 1024;
-
-/// A file under `<cache>/tmp` older than this is the partial write of an
-/// interrupted process. A live writer touches its file on each write, and a
-/// cacheable response does not take this long to stream.
-const STALE_TEMP_AGE: Duration = Duration::from_hours(24);
-
-/// Content that no entry refers to and that is younger than this can belong
-/// to a write in progress, which indexes its content right after it writes
-/// it.
-const ORPHAN_AGE: Duration = Duration::from_mins(10);
 
 /// A process trims the cache again once it has committed this fraction of
 /// the cache's size limit since its last trim.
 const TRIM_FRACTION: u64 = 16;
 
+/// Bodies up to this size are stored in their row.
+const INLINE_MAX: usize = 128 * 1024;
+
+/// SQLite's page size. Larger pages suit rows that hold inline bodies.
+const PAGE_SIZE: u32 = 16 * 1024;
+
+/// [`Store::trim`] leaves alone a file in `tmp/` this young. Its writer may
+/// not have locked it yet, and on a filesystem whose locks do not exclude
+/// other processes, a write is very likely done by then.
+const TMP_GRACE: Duration = Duration::from_hours(1);
+
 /// Env var that overrides the cache directory outright (used as-is, no
-/// `snouty/api-cache-v4` suffix). This exists for test harnesses, which need
+/// `snouty/api-cache-v5` suffix). This exists for test harnesses, which need
 /// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
 const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
 
 /// Create `dir` and its parents, and set its mode to 0700.
-fn create_private_dir(dir: &Path) -> color_eyre::Result<()> {
+fn create_private_dir(dir: &Path) -> Result<()> {
     settings::mkdir(dir, true, 0o700)?;
     // mkdir sets the mode only on a directory that it creates.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
 
 /// The default cache directory: `$SNOUTY_API_CACHE_DIR` if set, else
-/// `snouty/api-cache-v4` under `XDG_CACHE_HOME` (see
+/// `snouty/api-cache-v5` under `XDG_CACHE_HOME` (see
 /// [`settings::cache_dir`]), which this creates with mode 0700. `None`
 /// disables caching.
 pub fn default_dir() -> Option<PathBuf> {
@@ -141,8 +166,8 @@ impl CacheKey {
             "{}\n{base_url}\n{operation}\n{params}",
             env!("SNOUTY_GENERATED_API_HASH")
         );
-        // cacache stores each key verbatim in its index; hashing keeps the
-        // stored key fixed-length however large the parameters get.
+        // Hashing keeps the stored key fixed-length however large the
+        // parameters get.
         let key = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(identity));
         Self {
             key,
@@ -158,12 +183,8 @@ impl std::fmt::Display for CacheKey {
     }
 }
 
-/// The entry metadata field that holds the expiry (see [`Clock`]).
-const EXPIRES_AT: &str = "expires_at";
-
-/// The cache's time source. It stamps each entry's write time, and mints and
-/// checks its expiry in whole seconds since the Unix epoch, the unit of
-/// `max-age`.
+/// The cache's time source. It mints and checks each entry's expiry in whole
+/// seconds since the Unix epoch, the unit of `max-age`.
 trait Clock: std::fmt::Debug + Send + Sync {
     /// Wall-clock time since the Unix epoch, because entries outlive the
     /// process.
@@ -174,10 +195,8 @@ trait Clock: std::fmt::Debug + Send + Sync {
         self.now().as_secs().saturating_add(lifetime.as_secs())
     }
 
-    /// The time left before `entry` expires, or `None` once it has passed
-    /// or the entry has no expiry.
-    fn remaining(&self, entry: &cacache::Metadata) -> Option<Duration> {
-        let expiry = entry.metadata[EXPIRES_AT].as_u64()?;
+    /// The time left before `expiry` passes, or `None` once it has.
+    fn remaining(&self, expiry: u64) -> Option<Duration> {
         Duration::from_secs(expiry)
             .checked_sub(self.now())
             .filter(|left| !left.is_zero())
@@ -195,141 +214,382 @@ impl Clock for SystemClock {
     }
 }
 
-/// The index bucket that cacache 13 keeps for `key`.
-/// `cacache_layout_matches_the_paths_that_trim_derives` pins this layout.
-fn bucket_path(dir: &Path, key: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha1::digest(key));
-    dir.join("index-v5")
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(&hash[4..])
-}
+/// The rowid orders the entries by write time: an overwrite deletes the old
+/// row and inserts a new one, and SQLite gives a new row a rowid above every
+/// other row. `expires_at` is in seconds since the Unix epoch. Exactly one of
+/// `body` and `file` is set.
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS entries (
+        key TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        body BLOB,
+        file TEXT UNIQUE
+    );
+";
 
-/// The file in which cacache 13 keeps the content with `integrity`.
-/// `cacache_layout_matches_the_paths_that_trim_derives` pins this layout.
-fn content_path(dir: &Path, integrity: &cacache::Integrity) -> PathBuf {
-    let (algorithm, hash) = integrity.to_hex();
-    dir.join("content-v2")
-        .join(algorithm.to_string())
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(&hash[4..])
-}
-
-fn files_older_than(dir: &Path, age: Duration) -> impl Iterator<Item = PathBuf> + use<> {
-    walkdir::WalkDir::new(dir)
-        .into_iter()
-        .flatten()
-        .filter(move |file| {
-            file.file_type().is_file()
-                && file
-                    .metadata()
-                    .ok()
-                    .and_then(|metadata| metadata.modified().ok())
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|elapsed| elapsed > age)
-        })
-        .map(walkdir::DirEntry::into_path)
-}
-
-/// Delete the index bucket of `entry`, unless the key was written again
-/// since `entry` was listed.
-fn remove_bucket(dir: &Path, entry: &cacache::Metadata) {
-    let unchanged = cacache::metadata_sync(dir, &entry.key)
-        .ok()
-        .flatten()
-        .is_some_and(|current| current.time == entry.time && current.integrity == entry.integrity);
-    if unchanged {
-        let _ = std::fs::remove_file(bucket_path(dir, &entry.key));
+/// Removes a body file that no row names. An error leaves an orphan, which
+/// [`Store::trim`] removes later.
+fn remove_body_file(path: &Path) {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        debug!("cannot remove {}: {err}", path.display());
     }
 }
 
-/// A content file, and the number of live entries that refer to it.
-struct Content {
+/// The body of a cache entry.
+enum Body {
+    Inline(Vec<u8>),
+    /// An open file, which stays readable when the entry is evicted.
+    File(File),
+}
+
+/// The body file of a write in progress, in `tmp/`. It is locked from its
+/// creation until it is dropped, and deleted on drop unless it committed.
+struct Spill {
+    dir: PathBuf,
+    file: NamedTempFile,
     size: u64,
-    refs: usize,
 }
 
-/// Delete the expired entries and the stale temp files under `dir`, then
-/// the oldest entries until their content totals at most `max_size`
-/// bytes. Entries with the same body share one content file, so a content
-/// file is deleted only when no entry that stays refers to it. Errors are
-/// ignored: a file that another process removed first is gone either way.
-fn trim(dir: &Path, clock: &dyn Clock, max_size: u64) {
-    for temp in files_older_than(&dir.join("tmp"), STALE_TEMP_AGE) {
-        let _ = std::fs::remove_file(temp);
+impl Spill {
+    fn create(dir: &Path) -> io::Result<Self> {
+        let file = NamedTempFile::new_in(dir.join("tmp"))?;
+        // trim skips the file until TMP_GRACE passes, so this lock comes
+        // first.
+        file.as_file().lock()?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            file,
+            size: 0,
+        })
     }
 
-    // The index can change after this point: other trims and writes run at
-    // the same time, in this process and in others.
-    let listed_at = SystemTime::now();
-    // The content of the entries that this trim removes.
-    let mut released = Vec::new();
-    let mut live = Vec::new();
-    for entry in cacache::list_sync(dir).flatten() {
-        if clock.remaining(&entry).is_some() {
-            live.push(entry);
-        } else {
-            remove_bucket(dir, &entry);
-            released.push(content_path(dir, &entry.integrity));
-        }
-    }
-    live.sort_by_key(|entry| entry.time);
-
-    let mut contents: HashMap<PathBuf, Content> = HashMap::new();
-    for entry in &live {
-        let path = content_path(dir, &entry.integrity);
-        contents
-            .entry(path)
-            .or_insert_with_key(|path| Content {
-                size: std::fs::metadata(path).map_or(0, |metadata| metadata.len()),
-                refs: 0,
-            })
-            .refs += 1;
-    }
-    let mut total: u64 = contents.values().map(|content| content.size).sum();
-    for entry in live {
-        if total <= max_size {
-            break;
-        }
-        debug!("API cache over its size limit, evicting the oldest entry");
-        remove_bucket(dir, &entry);
-        let path = content_path(dir, &entry.integrity);
-        let content = contents
-            .get_mut(&path)
-            .expect("each live entry has a content");
-        content.refs -= 1;
-        if content.refs == 0 {
-            total -= content.size;
-            contents.remove(&path);
-            released.push(path);
-        }
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.file.write_all(data)?;
+        self.size += data.len() as u64;
+        Ok(())
     }
 
-    // A write of the same body since the listing has rewritten the file,
-    // and an entry that was not listed can refer to it.
-    let released = released.into_iter().filter(|path| {
-        std::fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|modified| modified < listed_at)
-    });
-    // Evicted or replaced entries and killed writers also leave content
-    // that no entry refers to.
-    let orphans = files_older_than(&dir.join("content-v2"), ORPHAN_AGE);
-    for path in released.chain(orphans) {
-        if !contents.contains_key(&path) {
-            let _ = std::fs::remove_file(path);
+    /// Syncs the body, and moves it into `data/` under a new id.
+    fn commit(self) -> io::Result<SpillGuard> {
+        self.file.as_file().sync_all()?;
+        let id = Uuid::new_v4().to_string();
+        let data = self.dir.join("data");
+        let path = data.join(&id);
+        // persist renames the file and hands back the same open file, so the
+        // lock holds.
+        let file = self.file.persist(&path).map_err(|err| err.error)?;
+        let guard = SpillGuard {
+            id,
+            path,
+            size: self.size,
+            _lock: file,
+        };
+        // Syncing the file does not sync the rename, which changes the
+        // directory.
+        if let Err(err) = File::open(&data).and_then(|data| data.sync_all()) {
+            guard.rollback();
+            return Err(err);
         }
+        Ok(guard)
     }
 }
 
-/// The API response cache. Cheap to clone; all state is on disk.
+/// A body file in `data/`, locked until dropped. Drop it once its row has
+/// committed: until then, the lock keeps trim from deleting the file.
+struct SpillGuard {
+    id: String,
+    path: PathBuf,
+    size: u64,
+    _lock: File,
+}
+
+impl SpillGuard {
+    /// Deletes the file of a row that did not commit.
+    fn rollback(self) {
+        remove_body_file(&self.path);
+    }
+}
+
+/// The body of a write in progress.
+enum Buffer {
+    Inline(Vec<u8>),
+    Spilled(Spill),
+    /// The body passed the size limit, and is discarded.
+    TooLarge,
+}
+
+/// Writes the body of one entry. Bodies up to the inline limit stay in
+/// memory; a larger body goes to a temporary file. Drop the writer to
+/// abandon the write.
+struct Writer {
+    store: Arc<Store>,
+    key: String,
+    expires_at: i64,
+    buffer: Buffer,
+}
+
+impl Writer {
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        let len = data.len() as u64;
+        let store = &self.store;
+        match &mut self.buffer {
+            Buffer::TooLarge => {}
+            Buffer::Inline(buf) if buf.len() as u64 + len > store.max_file_size => {
+                debug!("API cache entry over the size limit, not caching");
+                self.buffer = Buffer::TooLarge;
+            }
+            Buffer::Inline(buf) if buf.len() + data.len() > store.inline_max => {
+                let mut spill = Spill::create(&store.dir)?;
+                spill.write_all(buf)?;
+                spill.write_all(data)?;
+                self.buffer = Buffer::Spilled(spill);
+            }
+            Buffer::Inline(buf) => buf.extend_from_slice(data),
+            Buffer::Spilled(spill) if spill.size + len > store.max_file_size => {
+                debug!("API cache entry over the size limit, not caching");
+                self.buffer = Buffer::TooLarge;
+            }
+            Buffer::Spilled(spill) => spill.write_all(data)?,
+        }
+        Ok(())
+    }
+
+    /// Stores the entry in place of the key's old entry, and returns its
+    /// size. A body over the size limit is not stored, but still removes the
+    /// old entry, which the caller meant to replace.
+    fn commit(self) -> Result<u64> {
+        let (size, inline_body, guard) = match self.buffer {
+            Buffer::TooLarge => {
+                self.store.remove(&self.key)?;
+                return Ok(0);
+            }
+            Buffer::Inline(buf) => (buf.len() as u64, Some(buf), None),
+            Buffer::Spilled(spill) => {
+                let guard = spill.commit()?;
+                (guard.size, None, Some(guard))
+            }
+        };
+        let file = guard.as_ref().map(|guard| guard.id.as_str());
+        match self
+            .store
+            .insert(&self.key, self.expires_at, size, inline_body, file)
+        {
+            Ok(replaced) => {
+                // Unlock the new body file only now that its row is
+                // committed.
+                drop(guard);
+                if let Some(id) = replaced {
+                    remove_body_file(&self.store.data_path(&id));
+                }
+                Ok(size)
+            }
+            Err(err) => {
+                if let Some(guard) = guard {
+                    guard.rollback();
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+/// The entries on disk: the index and the body files.
+#[derive(Debug)]
+struct Store {
+    dir: PathBuf,
+    max_file_size: u64,
+    inline_max: usize,
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    /// Opens the store in `dir`, and creates it with mode 0700 if it does
+    /// not exist.
+    fn open(dir: &Path, max_file_size: u64) -> Result<Self> {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir.join("tmp"))?;
+        builder.create(dir.join("data"))?;
+        let conn = Connection::open(dir.join("index.db"))?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        // Before WAL mode, which fixes the page size of the database.
+        conn.pragma_update(None, "page_size", PAGE_SIZE)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            max_file_size,
+            inline_max: INLINE_MAX,
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Each caller holds the lock for one statement or transaction, so the
+    /// connection is usable after a panic.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn data_path(&self, id: &str) -> PathBuf {
+        self.dir.join("data").join(id)
+    }
+
+    /// The body and expiry of `key`, or `None` when it is absent or expires
+    /// at or before `now`.
+    fn get(&self, key: &str, now: u64) -> Result<Option<(Body, u64)>> {
+        let row: Option<(i64, Option<Vec<u8>>, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT expires_at, body, file FROM entries
+                 WHERE key = ?1 AND expires_at > ?2",
+                (key, now.cast_signed()),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((expires_at, inline_body, file)) = row else {
+            return Ok(None);
+        };
+        let body = match (inline_body, file) {
+            (Some(body), _) => Body::Inline(body),
+            (None, Some(id)) => match File::open(self.data_path(&id)) {
+                Ok(file) => Body::File(file),
+                // Evicted after the query.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(err) => return Err(err.into()),
+            },
+            (None, None) => color_eyre::eyre::bail!("the entry has neither a body nor a file"),
+        };
+        Ok(Some((body, expires_at.cast_unsigned())))
+    }
+
+    /// A writer for the body of `key`, which replaces any old entry for
+    /// `key` when it commits. The entry is a miss from `expires_at` on.
+    fn writer(self: &Arc<Self>, key: &str, expires_at: u64) -> Writer {
+        Writer {
+            store: Arc::clone(self),
+            key: key.to_owned(),
+            expires_at: i64::try_from(expires_at).unwrap_or(i64::MAX),
+            buffer: Buffer::Inline(Vec::new()),
+        }
+    }
+
+    /// Inserts the row for `key` in place of its old row, in one
+    /// transaction. Returns the body file of the old row.
+    fn insert(
+        &self,
+        key: &str,
+        expires_at: i64,
+        size: u64,
+        inline_body: Option<Vec<u8>>,
+        file: Option<&str>,
+    ) -> Result<Option<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let replaced = tx
+            .query_row(
+                "DELETE FROM entries WHERE key = ?1 RETURNING file",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute(
+            "INSERT INTO entries (key, expires_at, size, body, file)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            (key, expires_at, size.cast_signed(), inline_body, file),
+        )?;
+        tx.commit()?;
+        Ok(replaced.flatten())
+    }
+
+    /// Deletes the entry for `key`, if there is one.
+    fn remove(&self, key: &str) -> Result<()> {
+        let file: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "DELETE FROM entries WHERE key = ?1 RETURNING file",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(Some(id)) = file {
+            remove_body_file(&self.data_path(&id));
+        }
+        Ok(())
+    }
+
+    /// Deletes the entries that expire at or before `now`, then the oldest
+    /// entries until the bodies total at most `max_size`. Then deletes the
+    /// files in `tmp/` and `data/` that no entry names and no live writer
+    /// holds, except the files in `tmp/` younger than [`TMP_GRACE`].
+    fn trim(&self, now: u64, max_size: u64) -> Result<()> {
+        // An entry is kept when it and the newer entries total at most the
+        // maximum size. The loop below deletes the evicted entries' files.
+        self.conn().execute(
+            "DELETE FROM entries WHERE expires_at <= ?1 OR rowid IN (
+                SELECT rowid FROM (
+                    SELECT rowid, sum(size) OVER (ORDER BY rowid DESC) AS kept
+                    FROM entries WHERE expires_at > ?1
+                ) WHERE kept > ?2
+            )",
+            (now.cast_signed(), max_size.cast_signed()),
+        )?;
+
+        let grace_start = SystemTime::now() - TMP_GRACE;
+        for dir in ["tmp", "data"] {
+            for entry in fs::read_dir(self.dir.join(dir))? {
+                let entry = entry?;
+                if dir == "tmp" {
+                    match entry.metadata().and_then(|meta| meta.modified()) {
+                        Ok(modified) if modified > grace_start => continue,
+                        Ok(_) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                let file = match File::open(entry.path()) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(err.into()),
+                };
+                match file.try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Error(err)) => return Err(err.into()),
+                }
+                // Under the lock, the file's writer has committed or has
+                // abandoned the write.
+                let id = entry.file_name().to_string_lossy().into_owned();
+                let named: bool = self.conn().query_row(
+                    "SELECT EXISTS (SELECT 1 FROM entries WHERE file = ?1)",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if !named {
+                    remove_body_file(&entry.path());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Evict `key` from `store`, so that a broken entry does not stay on disk.
+fn evict(store: &Store, key: &CacheKey) {
+    if let Err(err) = store.remove(&key.key) {
+        warn!("API cache eviction failed for {key}: {err}");
+    }
+}
+
+/// The API response cache. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct ApiCache {
     /// `None` disables the cache: every lookup misses and every store is a
     /// no-op.
-    dir: Option<PathBuf>,
-    max_file_size: u64,
+    store: Option<Arc<Store>>,
     max_size: u64,
     /// The bytes that this process has committed since its last trim. It
     /// starts at the trim threshold, so the first commit trims.
@@ -343,6 +603,8 @@ pub struct ApiCache {
 }
 
 impl ApiCache {
+    /// A cache in `dir`, or a disabled one when `dir` is `None` or cannot
+    /// be opened.
     pub fn new(
         dir: Option<PathBuf>,
         max_file_size: u64,
@@ -350,9 +612,18 @@ impl ApiCache {
         base_url: String,
         verbose: bool,
     ) -> Self {
+        let store = dir.and_then(|dir| match Store::open(&dir, max_file_size) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(err) => {
+                warn!(
+                    "cannot open the API cache at {}, bypassing cache: {err}",
+                    dir.display()
+                );
+                None
+            }
+        });
         Self {
-            dir,
-            max_file_size,
+            store,
             max_size,
             untrimmed: Arc::new(AtomicU64::new(max_size / TRIM_FRACTION)),
             base_url,
@@ -383,7 +654,7 @@ impl ApiCache {
     /// The admission verdict for a response's headers. A disabled cache
     /// returns [`CachePolicy::Uncacheable`] without parsing them.
     pub fn headers_policy(&self, headers: &http::HeaderMap) -> CachePolicy {
-        if self.dir.is_none() {
+        if self.store.is_none() {
             return CachePolicy::Uncacheable;
         }
         let policy = CachePolicy::from_headers(headers);
@@ -406,62 +677,55 @@ impl ApiCache {
         }
     }
 
-    /// Evict `key` so a broken or expired entry does not stay on disk.
-    /// Its content stays until [`trim`] finds that no entry refers to it.
-    async fn evict(&self, key: &CacheKey) {
-        let Some(dir) = &self.dir else { return };
-        let bucket = bucket_path(dir, &key.key);
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(bucket)).await;
-    }
-
-    /// Commit the entry, `size` bytes, that `writer` holds in `dir`. Trim
-    /// the cache at the first commit of the process, then each time the
-    /// process has committed [`TRIM_FRACTION`] of `max_size` since: a
-    /// paginated listing commits each page.
-    async fn commit(&self, dir: &Path, key: &CacheKey, writer: cacache::Writer, size: u64) {
-        if let Err(err) = writer.commit().await {
-            warn!("API cache commit failed for {key}: {err}");
-            return;
-        }
+    /// Commit the entry that `writer` holds. Trim the cache at the first
+    /// commit of the process, then each time the process has committed
+    /// [`TRIM_FRACTION`] of `max_size` since: a paginated listing commits
+    /// each page.
+    async fn commit(&self, key: &CacheKey, writer: Writer) {
+        let store = Arc::clone(&writer.store);
+        let size = match tokio::task::spawn_blocking(move || writer.commit()).await {
+            Ok(Ok(size)) => size,
+            Ok(Err(err)) => {
+                warn!("API cache commit failed for {key}: {err}");
+                return;
+            }
+            Err(err) => {
+                warn!("API cache commit failed for {key}: {err}");
+                return;
+            }
+        };
         let untrimmed = self.untrimmed.fetch_add(size, Ordering::Relaxed) + size;
         if untrimmed < self.max_size / TRIM_FRACTION {
             return;
         }
         self.untrimmed.store(0, Ordering::Relaxed);
-        let dir = dir.to_owned();
-        let clock = Arc::clone(&self.clock);
+        let now = self.clock.now().as_secs();
         let max_size = self.max_size;
-        let _ = tokio::task::spawn_blocking(move || trim(&dir, &*clock, max_size)).await;
-    }
-
-    /// The content and remaining lifetime of the entry under `key`, or
-    /// `None` when there is none or it has expired. An expired or unusable
-    /// entry is evicted.
-    async fn fresh_entry(&self, key: &CacheKey) -> Option<(cacache::Integrity, Duration)> {
-        let metadata = match cacache::metadata(self.dir.as_ref()?, &key.key).await {
-            Ok(metadata) => metadata?,
-            Err(err) => {
-                warn!("API cache read failed for {key}, bypassing cache: {err}");
-                self.evict(key).await;
-                return None;
-            }
-        };
-        if let Some(remaining) = self.clock.remaining(&metadata) {
-            Some((metadata.integrity, remaining))
-        } else {
-            debug!("API cache entry for {key} has expired");
-            self.evict(key).await;
-            None
+        let trimmed = tokio::task::spawn_blocking(move || store.trim(now, max_size)).await;
+        if let Ok(Err(err)) = trimmed {
+            warn!("API cache trim failed: {err}");
         }
     }
 
-    /// The index options for an entry written now that expires after
-    /// `lifetime`.
-    fn write_opts(&self, lifetime: Duration) -> cacache::WriteOpts {
-        let expiry = self.clock.expiry(lifetime);
-        cacache::WriteOpts::new()
-            .time(self.clock.now().as_millis())
-            .metadata(serde_json::json!({ EXPIRES_AT: expiry }))
+    /// The body and remaining lifetime of the entry under `key`, or `None`
+    /// when there is none or it has expired. An unusable entry is evicted.
+    fn fresh_entry(&self, key: &CacheKey) -> Option<(&Store, Body, Duration)> {
+        let store = self.store.as_deref()?;
+        match store.get(&key.key, self.clock.now().as_secs()) {
+            Ok(Some((body, expiry))) => Some((store, body, self.clock.remaining(expiry)?)),
+            Ok(None) => None,
+            Err(err) => {
+                warn!("API cache read failed for {key}, bypassing cache: {err}");
+                evict(store, key);
+                None
+            }
+        }
+    }
+
+    /// A writer for the entry under `key` that expires after `lifetime`.
+    fn writer(&self, key: &CacheKey, lifetime: Duration) -> Option<Writer> {
+        let store = self.store.as_ref()?;
+        Some(store.writer(&key.key, self.clock.expiry(lifetime)))
     }
 
     /// The cached value under `key`, deserialized. Returns `None` if the key
@@ -470,13 +734,20 @@ impl ApiCache {
         &self,
         key: &CacheKey,
     ) -> Option<Tagged<T, CachePolicy>> {
-        let (integrity, remaining) = self.fresh_entry(key).await?;
-        let bytes = match cacache::read_hash(self.dir.as_ref()?, &integrity).await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                warn!("API cache read failed for {key}, bypassing cache: {err}");
-                self.evict(key).await;
-                return None;
+        let (store, body, remaining) = self.fresh_entry(key)?;
+        let bytes = match body {
+            Body::Inline(bytes) => bytes,
+            Body::File(file) => {
+                let mut bytes = Vec::new();
+                let read = tokio::fs::File::from_std(file)
+                    .read_to_end(&mut bytes)
+                    .await;
+                if let Err(err) = read {
+                    warn!("API cache read failed for {key}, bypassing cache: {err}");
+                    evict(store, key);
+                    return None;
+                }
+                bytes
             }
         };
         match serde_json::from_slice(&bytes) {
@@ -486,42 +757,32 @@ impl ApiCache {
             }
             Err(err) => {
                 warn!("API cache entry for {key} does not parse, evicting: {err}");
-                self.evict(key).await;
+                evict(store, key);
                 None
             }
         }
     }
 
     /// Store a [`CachePolicy::Cacheable`]-tagged value under `key`; anything
-    /// else is a no-op. Never fails: an oversized or unwritable entry is
-    /// dropped and the caller keeps the value it already has.
+    /// else is a no-op. Never fails: an unwritable entry is dropped and the
+    /// caller keeps the value it already has. An oversized one replaces the
+    /// old entry with nothing.
     pub async fn store_value<T: Serialize>(&self, key: &CacheKey, tagged: &Tagged<T, CachePolicy>) {
-        let Some(dir) = &self.dir else { return };
         let CachePolicy::Cacheable(lifetime) = *tagged.tag() else {
             return;
         };
+        let Some(mut writer) = self.writer(key, lifetime) else {
+            return;
+        };
         let bytes = match serde_json::to_vec(tagged.value()) {
-            Ok(bytes) if bytes.len() as u64 > self.max_file_size => {
-                debug!("API cache entry over the size limit, not caching");
-                return;
-            }
             Ok(bytes) => bytes,
             Err(err) => {
                 warn!("API cache entry for {key} does not serialize, not caching: {err}");
                 return;
             }
         };
-        let written = async {
-            let mut writer = self
-                .write_opts(lifetime)
-                .size(bytes.len())
-                .open(dir, &key.key)
-                .await?;
-            writer.write_all(&bytes).await?;
-            Ok::<_, color_eyre::Report>(writer)
-        };
-        match written.await {
-            Ok(writer) => self.commit(dir, key, writer, bytes.len() as u64).await,
+        match writer.write_all(&bytes) {
+            Ok(()) => self.commit(key, writer).await,
             Err(err) => warn!("API cache write failed for {key}, bypassing cache: {err}"),
         }
     }
@@ -529,21 +790,18 @@ impl ApiCache {
     /// Replay the stream cached under `key`, or `None` if the key doesn't
     /// exist, has expired, or is unusable at open. The entry streams from
     /// disk; a read failure after open fails the replayed stream.
-    pub async fn lookup_stream(&self, key: &CacheKey) -> Option<Tagged<JsonStream, CachePolicy>> {
-        let (integrity, remaining) = self.fresh_entry(key).await?;
-        let reader = match cacache::Reader::open_hash(self.dir.as_ref()?, integrity).await {
-            Ok(reader) => reader,
-            Err(err) => {
-                warn!("API cache read failed for {key}, bypassing cache: {err}");
-                self.evict(key).await;
-                return None;
-            }
-        };
+    pub fn lookup_stream(&self, key: &CacheKey) -> Option<Tagged<JsonStream, CachePolicy>> {
+        let (_, body, remaining) = self.fresh_entry(key)?;
         self.note_hit(key);
-        Some(Tagged::new(
-            json_lines(tokio_util::io::ReaderStream::new(reader)),
-            CachePolicy::Cacheable(remaining),
-        ))
+        let stream = match body {
+            Body::Inline(bytes) => json_lines(futures_util::stream::once(async {
+                Ok::<_, io::Error>(bytes::Bytes::from(bytes))
+            })),
+            Body::File(file) => json_lines(tokio_util::io::ReaderStream::new(
+                tokio::fs::File::from_std(file),
+            )),
+        };
+        Some(Tagged::new(stream, CachePolicy::Cacheable(remaining)))
     }
 
     /// Tee a [`CachePolicy::Cacheable`]-tagged stream into the cache as the
@@ -553,16 +811,13 @@ impl ApiCache {
     /// [`CachePolicy::CacheableOnceComplete`] stream also needs its flag set
     /// by then. An [`CachePolicy::Uncacheable`] stream passes through
     /// untouched.
-    /// Never fails: an oversized or unwritable entry is dropped and the
-    /// caller keeps streaming.
+    /// Never fails: an unwritable entry is dropped and the caller keeps
+    /// streaming. An oversized one replaces the old entry with nothing.
     pub fn store_stream(
         &self,
         key: CacheKey,
         tagged: Tagged<JsonStream, CachePolicy>,
     ) -> Tagged<JsonStream, CachePolicy> {
-        let Some(dir) = self.dir.clone() else {
-            return tagged;
-        };
         let (lifetime, complete) = match tagged.tag() {
             CachePolicy::Cacheable(lifetime) => (*lifetime, None),
             CachePolicy::CacheableOnceComplete(complete) => {
@@ -570,14 +825,14 @@ impl ApiCache {
             }
             CachePolicy::Uncacheable => return tagged,
         };
+        let Some(writer) = self.writer(&key, lifetime) else {
+            return tagged;
+        };
         let tag = tagged.tag().clone();
         let tee = Some(Tee {
             cache: self.clone(),
-            dir,
             key,
-            lifetime,
-            writer: None,
-            written: 0,
+            writer,
             complete,
         });
         let teed = futures_util::stream::unfold(
@@ -587,30 +842,13 @@ impl ApiCache {
                     // The source has ended: finish the commit before ending
                     // the tee'd stream, so a fully-read response is durably
                     // cached by the time the caller sees the end.
-                    if let Some(Tee {
-                        cache,
-                        dir,
-                        key,
-                        writer: Some(writer),
-                        written,
-                        complete,
-                        ..
-                    }) = tee
-                    {
-                        if complete.is_some_and(|complete| !complete.load(Ordering::Relaxed)) {
-                            debug!("API cache entry for {key} is incomplete, not caching");
-                        } else {
-                            cache.commit(&dir, &key, writer, written as u64).await;
-                        }
+                    if let Some(tee) = tee {
+                        tee.finish().await;
                     }
                     return None;
                 };
                 match &item {
-                    Ok(value) => {
-                        if let Some(active) = tee.take() {
-                            tee = active.append(value).await;
-                        }
-                    }
+                    Ok(value) => tee = tee.and_then(|tee| tee.append(value)),
                     // An error means the stream is incomplete; never commit it.
                     Err(_) => tee = None,
                 }
@@ -623,16 +861,12 @@ impl ApiCache {
     }
 }
 
-/// The active half of a stream tee: the writer opens on the first value,
-/// and dropping the tee (over the size budget, an error item, or any cache
+/// The active half of a stream tee. Dropping it (an error item, or a cache
 /// error) abandons the entry uncommitted.
 struct Tee {
     cache: ApiCache,
-    dir: PathBuf,
     key: CacheKey,
-    lifetime: Duration,
-    writer: Option<cacache::Writer>,
-    written: usize,
+    writer: Writer,
     /// For a [`CachePolicy::CacheableOnceComplete`] stream, the flag that
     /// must be set for the entry to commit.
     complete: Option<Arc<AtomicBool>>,
@@ -641,29 +875,10 @@ struct Tee {
 impl Tee {
     /// Write one serialized value into the entry. Returns `None` when the
     /// entry is abandoned.
-    async fn append(mut self, value: &Value) -> Option<Self> {
+    fn append(mut self, value: &Value) -> Option<Self> {
         let mut line = serde_json::to_vec(value).expect("a serde_json::Value serializes");
         line.push(b'\n');
-        self.written += line.len();
-        if self.written as u64 > self.cache.max_file_size {
-            debug!("API cache entry over the size limit, not caching");
-            return None;
-        }
-        if self.writer.is_none() {
-            let opts = self.cache.write_opts(self.lifetime);
-            match opts.open(&self.dir, &self.key.key).await {
-                Ok(writer) => self.writer = Some(writer),
-                Err(err) => {
-                    warn!(
-                        "API cache write failed for {}, bypassing cache: {err}",
-                        self.key
-                    );
-                    return None;
-                }
-            }
-        }
-        let writer = self.writer.as_mut().expect("the writer was just opened");
-        if let Err(err) = writer.write_all(&line).await {
+        if let Err(err) = self.writer.write_all(&line) {
             warn!(
                 "API cache write failed for {}, bypassing cache: {err}",
                 self.key
@@ -672,14 +887,37 @@ impl Tee {
         }
         Some(self)
     }
+
+    /// Commit the entry, unless its stream must complete and has not.
+    async fn finish(self) {
+        if self
+            .complete
+            .is_some_and(|complete| !complete.load(Ordering::Relaxed))
+        {
+            debug!(
+                "API cache entry for {} is incomplete, not caching",
+                self.key
+            );
+        } else {
+            self.cache.commit(&self.key, self.writer).await;
+        }
+    }
 }
 
 #[cfg(test)]
+// Hegel rules take their TestCase by value.
+#[allow(clippy::needless_pass_by_value)]
 mod tests {
-    use super::*;
+    use std::collections::{BTreeSet, HashMap};
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
     use futures_util::TryStreamExt;
-    use serde_json::Value;
+    use hegel::TestCase;
+    use hegel::generators as gs;
     use tempfile::TempDir;
+
+    use super::*;
 
     const HOUR: CachePolicy = CachePolicy::Cacheable(Duration::from_secs(3600));
 
@@ -729,7 +967,7 @@ mod tests {
             .untag();
         assert_eq!(teed.try_collect::<Vec<_>>().await.unwrap(), values);
 
-        let replay = cache.lookup_stream(&key()).await.expect("a cache hit");
+        let replay = cache.lookup_stream(&key()).expect("a cache hit");
         assert_eq!(
             replay.untag().try_collect::<Vec<_>>().await.unwrap(),
             values
@@ -761,7 +999,7 @@ mod tests {
         }
         assert!(saw_error);
 
-        assert!(cache.lookup_stream(&key()).await.is_none());
+        assert!(cache.lookup_stream(&key()).is_none());
     }
 
     #[tokio::test]
@@ -862,14 +1100,6 @@ mod tests {
 
         clock.advance(Duration::from_secs(1));
         assert!(cache.lookup_value::<Value>(&key).await.is_none());
-        // Expiry removed the entry, so even a clock moved back misses.
-        assert!(
-            TestClock::default()
-                .cache(&dir)
-                .lookup_value::<Value>(&key)
-                .await
-                .is_none()
-        );
     }
 
     #[tokio::test]
@@ -885,9 +1115,9 @@ mod tests {
         teed.try_collect::<Vec<_>>().await.unwrap();
 
         clock.advance(Duration::from_secs(59));
-        assert!(cache.lookup_stream(&key()).await.is_some());
+        assert!(cache.lookup_stream(&key()).is_some());
         clock.advance(Duration::from_secs(1));
-        assert!(cache.lookup_stream(&key()).await.is_none());
+        assert!(cache.lookup_stream(&key()).is_none());
     }
 
     #[tokio::test]
@@ -906,7 +1136,7 @@ mod tests {
         teed.try_collect::<Vec<_>>().await.unwrap();
 
         clock.advance(Duration::from_hours(100 * 365 * 24));
-        assert!(cache.lookup_stream(&key()).await.is_some());
+        assert!(cache.lookup_stream(&key()).is_some());
     }
 
     #[tokio::test]
@@ -943,90 +1173,8 @@ mod tests {
             clock.advance(Duration::from_secs(1));
         }
 
-        assert!(cache.lookup_stream(&key("run-1")).await.is_none());
-        assert!(cache.lookup_stream(&key("run-2")).await.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_commit_deletes_expired_content_orphans_and_stale_temp_files() {
-        let dir = TempDir::new().unwrap();
-        let clock = TestClock::default();
-        // Small enough that each commit trims.
-        let cache = clock.cache(&dir).with_max_size(32);
-        let key = |run: &str| CacheKey::new("http://t", "get_run", &(run));
-        let store = async |run: &str, policy| {
-            let tagged = Tagged::new(serde_json::json!({ "run_id": run }), policy);
-            cache.store_value(&key(run), &tagged).await;
-        };
-
-        store("run-1", CachePolicy::Cacheable(Duration::from_secs(60))).await;
-        let expired = cacache::metadata(dir.path(), &key("run-1").key)
-            .await
-            .unwrap()
-            .unwrap()
-            .integrity;
-        let temp = dir.path().join("tmp");
-        let stale = temp.join("stale");
-        let live = temp.join("live");
-        std::fs::File::create(&stale)
-            .unwrap()
-            .set_modified(SystemTime::now() - 2 * STALE_TEMP_AGE)
-            .unwrap();
-        std::fs::File::create(&live).unwrap();
-        let orphan = async |body: &'static [u8]| {
-            let integrity = cacache::write_hash(dir.path(), body).await.unwrap();
-            content_path(dir.path(), &integrity)
-        };
-        let old_orphan = orphan(b"old").await;
-        std::fs::File::open(&old_orphan)
-            .unwrap()
-            .set_modified(SystemTime::now() - 2 * ORPHAN_AGE)
-            .unwrap();
-        let new_orphan = orphan(b"new").await;
-
-        clock.advance(Duration::from_secs(60));
-        store("run-2", HOUR).await;
-
-        assert!(cacache::read_hash(dir.path(), &expired).await.is_err());
-        assert!(!stale.exists());
-        assert!(live.exists());
-        assert!(!old_orphan.exists());
-        assert!(new_orphan.exists());
-    }
-
-    #[tokio::test]
-    async fn cacache_layout_matches_the_paths_that_trim_derives() {
-        let dir = TempDir::new().unwrap();
-        let key = CacheKey::new("http://t", "get_run", &("run-1"));
-        let integrity = cacache::write(dir.path(), &key.key, b"{}").await.unwrap();
-        assert!(bucket_path(dir.path(), &key.key).is_file());
-        assert!(content_path(dir.path(), &integrity).is_file());
-    }
-
-    // Entries with the same body share one content file.
-    #[tokio::test]
-    async fn a_commit_keeps_content_that_a_live_entry_shares() {
-        let dir = TempDir::new().unwrap();
-        let clock = TestClock::default();
-        let cache = clock.cache(&dir);
-        let key = |run: &str| CacheKey::new("http://t", "get_run_logs", &(run));
-        let store = async |run: &str, policy| {
-            let tagged = Tagged::new(serde_json::json!([]), policy);
-            cache.store_value(&key(run), &tagged).await;
-        };
-
-        store("run-1", CachePolicy::Cacheable(Duration::from_secs(60))).await;
-        store("run-2", HOUR).await;
-        clock.advance(Duration::from_secs(60));
-        store("run-3", HOUR).await;
-        // Evict run-3 so that run-2 is the only live entry that refers to
-        // the shared content.
-        cache.evict(&key("run-3")).await;
-        let tagged = Tagged::new(serde_json::json!({"other": true}), HOUR);
-        cache.store_value(&key("run-4"), &tagged).await;
-
-        assert!(cache.lookup_value::<Value>(&key("run-1")).await.is_none());
-        assert!(cache.lookup_value::<Value>(&key("run-2")).await.is_some());
+        assert!(cache.lookup_stream(&key("run-1")).is_none());
+        assert!(cache.lookup_stream(&key("run-2")).is_some());
     }
 
     #[tokio::test]
@@ -1040,10 +1188,10 @@ mod tests {
         };
         let stale = || {
             let temp = dir.path().join("tmp").join("stale");
-            std::fs::create_dir_all(temp.parent().unwrap()).unwrap();
-            std::fs::File::create(&temp)
+            fs::create_dir_all(temp.parent().unwrap()).unwrap();
+            fs::File::create(&temp)
                 .unwrap()
-                .set_modified(SystemTime::now() - 2 * STALE_TEMP_AGE)
+                .set_modified(SystemTime::now() - 2 * TMP_GRACE)
                 .unwrap();
             temp
         };
@@ -1056,16 +1204,541 @@ mod tests {
         assert!(second.exists());
     }
 
-    // Older builds wrote entries without an expiry.
     #[tokio::test]
-    async fn an_entry_without_an_expiry_misses() {
+    async fn an_oversized_value_replaces_the_old_entry_with_nothing() {
         let dir = TempDir::new().unwrap();
-        let cache = test_cache(&dir);
+        // {"run_id":"run-1"} is 18 bytes.
+        let cache = ApiCache::new(
+            Some(dir.path().to_path_buf()),
+            18,
+            DEFAULT_MAX_SIZE,
+            "http://t".to_owned(),
+            false,
+        );
         let key = CacheKey::new("http://t", "get_run", &("run-1"));
+        let store = async |value| cache.store_value(&key, &Tagged::new(value, HOUR)).await;
 
-        cacache::write(dir.path(), &key.key, br#"{"run_id":"run-1"}"#)
-            .await
-            .unwrap();
+        store(serde_json::json!({"run_id": "run-1"})).await;
+        assert!(cache.lookup_value::<Value>(&key).await.is_some());
+        store(serde_json::json!({"run_id": "run-10"})).await;
         assert!(cache.lookup_value::<Value>(&key).await.is_none());
+    }
+
+    #[test]
+    fn a_cache_that_cannot_open_is_disabled() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"").unwrap();
+        let cache = ApiCache::new(
+            Some(file),
+            DEFAULT_MAX_FILE_SIZE,
+            DEFAULT_MAX_SIZE,
+            "http://t".to_owned(),
+            false,
+        );
+        assert!(cache.store.is_none());
+    }
+
+    // The store.
+
+    const KEYS: [&str; 3] = ["a", "b", "c"];
+
+    /// A cache with a small inline limit, so that short values test both
+    /// kinds of body.
+    fn open_cache(dir: &Path, max_size: u64) -> Arc<Store> {
+        Arc::new(Store {
+            inline_max: 8,
+            ..Store::open(dir, max_size).unwrap()
+        })
+    }
+
+    fn now() -> u64 {
+        SystemClock.now().as_secs()
+    }
+
+    fn future() -> u64 {
+        now() + 3600
+    }
+
+    /// Trims to the store's maximum file size, which the tests also use as
+    /// the cache's maximum size.
+    fn trim(cache: &Store) {
+        cache.trim(now(), cache.max_file_size).unwrap();
+    }
+
+    fn put(cache: &Arc<Store>, key: &str, value: &[u8]) {
+        let mut writer = cache.writer(key, future());
+        writer.write_all(value).unwrap();
+        writer.commit().unwrap();
+    }
+
+    fn read(cache: &Arc<Store>, key: &str) -> Option<Vec<u8>> {
+        match cache.get(key, now()).unwrap()?.0 {
+            Body::Inline(bytes) => Some(bytes),
+            Body::File(mut file) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                Some(bytes)
+            }
+        }
+    }
+
+    fn files(cache: &Arc<Store>, dir: &str) -> BTreeSet<String> {
+        fs::read_dir(cache.dir.join(dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn referenced_files(cache: &Arc<Store>) -> BTreeSet<String> {
+        cache
+            .conn()
+            .prepare("SELECT file FROM entries WHERE file IS NOT NULL")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn total_size(cache: &Arc<Store>) -> u64 {
+        let size: i64 = cache
+            .conn()
+            .query_row("SELECT coalesce(sum(size), 0) FROM entries", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        size.cast_unsigned()
+    }
+
+    /// Every body file belongs to an entry, and every entry's file exists.
+    fn assert_no_orphans(cache: &Arc<Store>) {
+        assert_eq!(files(cache, "tmp"), BTreeSet::new());
+        assert_eq!(files(cache, "data"), referenced_files(cache));
+    }
+
+    /// Each entry's size is the length of its body, which is inline up to
+    /// the inline limit and a file above it, and at most the maximum size.
+    fn assert_entry_sizes(cache: &Arc<Store>) {
+        let rows: Vec<(i64, Option<Vec<u8>>, Option<String>)> = cache
+            .conn()
+            .prepare("SELECT size, body, file FROM entries")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for (size, body, file) in rows {
+            let size = size.cast_unsigned();
+            match (body, file) {
+                (Some(body), None) => {
+                    assert_eq!(size, body.len() as u64);
+                    assert!(body.len() <= cache.inline_max);
+                }
+                (None, Some(id)) => {
+                    assert_eq!(size, fs::metadata(cache.data_path(&id)).unwrap().len());
+                    assert!(size > cache.inline_max as u64);
+                }
+                row => panic!("an entry has a body or a file, not {row:?}"),
+            }
+            assert!(size <= cache.max_file_size);
+        }
+    }
+
+    #[test]
+    fn open_creates_a_private_directory() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("cache");
+        Store::open(&dir, 100).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn open_sets_the_page_size_of_a_new_database() {
+        let tmp = TempDir::new().unwrap();
+        let cache = Store::open(tmp.path(), 100).unwrap();
+        let size: u32 = cache
+            .conn()
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(size, PAGE_SIZE);
+    }
+
+    #[test]
+    fn small_bodies_are_inline_and_large_bodies_are_files() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        put(&cache, "small", b"12345678");
+        // Two writes that cross the inline limit together.
+        let mut writer = cache.writer("large", future());
+        writer.write_all(b"12345").unwrap();
+        writer.write_all(b"6789").unwrap();
+        writer.commit().unwrap();
+
+        assert!(
+            matches!(cache.get("small", now()).unwrap(), Some((Body::Inline(b), _)) if b == b"12345678")
+        );
+        assert!(matches!(
+            cache.get("large", now()).unwrap(),
+            Some((Body::File(_), _))
+        ));
+        assert_eq!(read(&cache, "large").unwrap(), b"123456789");
+        assert_eq!(read(&cache, "missing"), None);
+        assert_eq!(files(&cache, "data").len(), 1);
+        assert_no_orphans(&cache);
+    }
+
+    #[test]
+    fn overwrite_deletes_the_replaced_file() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        put(&cache, "k", b"first large body");
+        put(&cache, "k", b"second large body");
+        assert_eq!(read(&cache, "k").unwrap(), b"second large body");
+        assert_eq!(files(&cache, "data").len(), 1);
+        assert_no_orphans(&cache);
+    }
+
+    #[test]
+    fn remove_deletes_the_entry_and_its_file() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        put(&cache, "k", b"a large body");
+        cache.remove("k").unwrap();
+        assert_eq!(read(&cache, "k"), None);
+        assert_eq!(files(&cache, "data"), BTreeSet::new());
+    }
+
+    #[test]
+    fn an_expired_entry_is_a_miss_and_trim_deletes_it() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let mut writer = cache.writer("k", now());
+        writer.write_all(b"a large body").unwrap();
+        writer.commit().unwrap();
+        put(&cache, "fresh", b"x");
+        assert_eq!(read(&cache, "k"), None);
+
+        trim(&cache);
+        assert_eq!(total_size(&cache), 1);
+        assert_no_orphans(&cache);
+    }
+
+    #[test]
+    fn trim_keeps_the_newest_entries_that_fit() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 12);
+        put(&cache, "a", b"aaaaaa");
+        put(&cache, "b", b"bbbbbb");
+        put(&cache, "c", b"cccccc");
+        // An overwrite makes "a" the newest entry.
+        put(&cache, "a", b"AAAAAA");
+        trim(&cache);
+        assert_eq!(read(&cache, "a").unwrap(), b"AAAAAA");
+        assert_eq!(read(&cache, "b"), None);
+        assert_eq!(read(&cache, "c").unwrap(), b"cccccc");
+    }
+
+    #[test]
+    fn a_dropped_writer_deletes_its_temp_file() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let mut writer = cache.writer("k", future());
+        writer.write_all(b"a large body").unwrap();
+        assert_eq!(files(&cache, "tmp").len(), 1);
+        drop(writer);
+        assert_eq!(files(&cache, "tmp"), BTreeSet::new());
+        assert_eq!(read(&cache, "k"), None);
+    }
+
+    /// The body passes the maximum size inline, or after it spilled. It
+    /// removes the old entry, and trim keeps the other entries.
+    #[test]
+    fn a_body_larger_than_the_maximum_size_is_not_stored() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 12);
+        put(&cache, "a", b"aaaa");
+        put(&cache, "c", b"cccc");
+        let too_large = [
+            ("a", [&b"aaaaaaaa"[..], b"aaaaa"]),
+            ("b", [b"bbbbbbbbbb", b"bbb"]),
+        ];
+        for (key, chunks) in too_large {
+            let mut writer = cache.writer(key, future());
+            for chunk in chunks {
+                writer.write_all(chunk).unwrap();
+            }
+            assert_eq!(files(&cache, "tmp"), BTreeSet::new());
+            writer.commit().unwrap();
+        }
+        trim(&cache);
+        assert_eq!(read(&cache, "a"), None);
+        assert_eq!(read(&cache, "b"), None);
+        assert_eq!(read(&cache, "c").unwrap(), b"cccc");
+        assert_no_orphans(&cache);
+    }
+
+    #[test]
+    fn an_open_body_stays_readable_after_eviction() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        put(&cache, "k", b"a large body");
+        let Some((Body::File(mut file), _)) = cache.get("k", now()).unwrap() else {
+            panic!("expected a file body");
+        };
+        cache.remove("k").unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"a large body");
+    }
+
+    /// persist renames the file without reopening it, so the lock holds
+    /// until the guard drops.
+    #[test]
+    fn a_committed_spill_stays_locked_until_its_guard_drops() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let mut writer = cache.writer("k", future());
+        writer.write_all(b"a large body").unwrap();
+        let Buffer::Spilled(spill) = writer.buffer else {
+            panic!("expected a spilled body");
+        };
+        let guard = spill.commit().unwrap();
+        let other = File::open(&guard.path).unwrap();
+        assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(guard);
+        other.try_lock().unwrap();
+    }
+
+    #[test]
+    fn a_rollback_deletes_the_committed_spill() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let mut writer = cache.writer("k", future());
+        writer.write_all(b"a large body").unwrap();
+        let Buffer::Spilled(spill) = writer.buffer else {
+            panic!("expected a spilled body");
+        };
+        spill.commit().unwrap().rollback();
+        assert_no_orphans(&cache);
+    }
+
+    #[test]
+    fn commit_fails_when_its_temp_file_is_gone() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let mut writer = cache.writer("k", future());
+        writer.write_all(b"a large body").unwrap();
+        let mut names = files(&cache, "tmp");
+        let name = names.pop_first().unwrap();
+        assert_eq!(names, BTreeSet::new());
+        fs::remove_file(cache.dir.join("tmp").join(name)).unwrap();
+        assert!(writer.commit().is_err());
+        assert_eq!(read(&cache, "k"), None);
+        assert_no_orphans(&cache);
+    }
+
+    /// A writer that dies after its rename into data/ and before its row
+    /// commits leaves an unlocked, unreferenced file. A live writer holds
+    /// the lock on its file. A young file in tmp/ may not be locked yet.
+    #[test]
+    fn trim_deletes_unlocked_orphans_and_keeps_locked_and_young_ones() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        put(&cache, "k", b"a large body");
+        let old = SystemTime::now() - TMP_GRACE - Duration::from_secs(1);
+        for dir in ["tmp", "data"] {
+            for name in ["dead", "live"] {
+                let file = File::create(cache.dir.join(dir).join(name)).unwrap();
+                file.set_modified(old).unwrap();
+            }
+        }
+        fs::write(cache.dir.join("tmp").join("young"), b"x").unwrap();
+        let live: Vec<File> = ["tmp", "data"]
+            .into_iter()
+            .map(|dir| {
+                let file = File::open(cache.dir.join(dir).join("live")).unwrap();
+                file.lock().unwrap();
+                file
+            })
+            .collect();
+
+        trim(&cache);
+        assert_eq!(
+            files(&cache, "tmp"),
+            BTreeSet::from(["live".to_owned(), "young".to_owned()])
+        );
+        let mut data = referenced_files(&cache);
+        data.insert("live".to_owned());
+        assert_eq!(files(&cache, "data"), data);
+        assert_eq!(read(&cache, "k").unwrap(), b"a large body");
+
+        drop(live);
+        trim(&cache);
+        assert_eq!(files(&cache, "tmp"), BTreeSet::from(["young".to_owned()]));
+        assert_eq!(files(&cache, "data"), referenced_files(&cache));
+    }
+
+    /// One connection, checked against a model: the entries in write
+    /// order, with their last written values.
+    struct Sequential {
+        _tmp: TempDir,
+        cache: Arc<Store>,
+        model: Vec<(&'static str, Vec<u8>)>,
+    }
+
+    const SEQUENTIAL_MAX_SIZE: u64 = 16;
+
+    #[hegel::state_machine]
+    impl Sequential {
+        #[rule]
+        fn put(&mut self, tc: TestCase) {
+            let key = tc.draw(gs::sampled_from(&KEYS[..]));
+            // Up to 20 bytes: some values are too large to store, and only
+            // remove the old entry.
+            let value = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(20));
+            put(&self.cache, key, &value);
+            self.model.retain(|(k, _)| *k != key);
+            if value.len() as u64 <= SEQUENTIAL_MAX_SIZE {
+                self.model.push((key, value));
+            }
+        }
+
+        #[rule]
+        fn remove(&mut self, tc: TestCase) {
+            let key = tc.draw(gs::sampled_from(&KEYS[..]));
+            self.cache.remove(key).unwrap();
+            self.model.retain(|(k, _)| *k != key);
+        }
+
+        #[rule]
+        fn trim(&mut self, _: TestCase) {
+            trim(&self.cache);
+            while self.model.iter().map(|(_, v)| v.len() as u64).sum::<u64>() > SEQUENTIAL_MAX_SIZE
+            {
+                self.model.remove(0);
+            }
+            assert!(total_size(&self.cache) <= SEQUENTIAL_MAX_SIZE);
+        }
+
+        #[invariant(always_run)]
+        fn matches_the_model(&mut self, _: TestCase) {
+            for key in KEYS {
+                let expected = self.model.iter().find(|(k, _)| *k == key);
+                assert_eq!(read(&self.cache, key).as_ref(), expected.map(|(_, v)| v));
+            }
+            let model_size: u64 = self.model.iter().map(|(_, v)| v.len() as u64).sum();
+            assert_eq!(total_size(&self.cache), model_size);
+            assert_entry_sizes(&self.cache);
+            assert_no_orphans(&self.cache);
+        }
+    }
+
+    #[hegel::test]
+    fn sequential_operations_match_the_model(tc: TestCase) {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), SEQUENTIAL_MAX_SIZE);
+        let machine = Sequential {
+            _tmp: tmp,
+            cache,
+            model: Vec::new(),
+        };
+        hegel::stateful::machine(machine).run(tc);
+    }
+
+    /// Several connections on one directory, used from several threads.
+    struct Concurrent {
+        _tmp: TempDir,
+        caches: Vec<Arc<Store>>,
+        /// Every value that a writer wrote for each key.
+        written: Mutex<HashMap<&'static str, Vec<Vec<u8>>>>,
+        next_value: AtomicU64,
+    }
+
+    const CONCURRENT_MAX_SIZE: u64 = 64;
+
+    impl Concurrent {
+        fn draw_cache(&self, tc: &TestCase) -> &Arc<Store> {
+            &self.caches[tc.draw(gs::integers::<usize>().max_value(self.caches.len() - 1))]
+        }
+    }
+
+    #[hegel::concurrent_state_machine]
+    impl Concurrent {
+        #[rule]
+        fn put(&self, tc: TestCase) {
+            let cache = self.draw_cache(&tc);
+            let key = tc.draw(gs::sampled_from(&KEYS[..]));
+            let padding = tc.draw(gs::integers::<usize>().max_value(24));
+            // Unique, so that a read can tell each value from the others.
+            let n = self.next_value.fetch_add(1, Ordering::SeqCst);
+            let mut value = format!("{key}{n}:").into_bytes();
+            value.resize(value.len() + padding, b'.');
+            let split = tc.draw(gs::integers::<usize>().max_value(value.len()));
+            self.written
+                .lock()
+                .unwrap()
+                .entry(key)
+                .or_default()
+                .push(value.clone());
+            let mut writer = cache.writer(key, future());
+            writer.write_all(&value[..split]).unwrap();
+            writer.write_all(&value[split..]).unwrap();
+            writer.commit().unwrap();
+        }
+
+        #[rule]
+        fn get(&self, tc: TestCase) {
+            let cache = self.draw_cache(&tc);
+            let key = tc.draw(gs::sampled_from(&KEYS[..]));
+            if let Some(value) = read(cache, key) {
+                let written = self.written.lock().unwrap();
+                assert!(
+                    written[key].contains(&value),
+                    "{key} read {:?}, which no writer wrote",
+                    String::from_utf8_lossy(&value)
+                );
+            }
+        }
+
+        #[rule]
+        fn remove(&self, tc: TestCase) {
+            let cache = self.draw_cache(&tc);
+            let key = tc.draw(gs::sampled_from(&KEYS[..]));
+            cache.remove(key).unwrap();
+        }
+
+        #[rule]
+        fn trim(&self, tc: TestCase) {
+            trim(self.draw_cache(&tc));
+        }
+
+        /// Invariants run while no rule runs.
+        #[invariant]
+        fn trim_leaves_entries_that_fit_and_no_orphans(&self, _: TestCase) {
+            let cache = &self.caches[0];
+            trim(cache);
+            assert!(total_size(cache) <= CONCURRENT_MAX_SIZE);
+            assert_entry_sizes(cache);
+            assert_no_orphans(cache);
+        }
+    }
+
+    #[hegel::test]
+    fn concurrent_operations_keep_the_cache_consistent(tc: TestCase) {
+        let tmp = TempDir::new().unwrap();
+        let caches = (0..3)
+            .map(|_| open_cache(tmp.path(), CONCURRENT_MAX_SIZE))
+            .collect();
+        let machine = Concurrent {
+            _tmp: tmp,
+            caches,
+            written: Mutex::default(),
+            next_value: AtomicU64::new(0),
+        };
+        hegel::stateful::machine(machine)
+            .max_concurrency(4)
+            .run_concurrent(tc);
     }
 }

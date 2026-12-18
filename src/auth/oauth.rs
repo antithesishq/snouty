@@ -293,12 +293,9 @@ fn lock_dir() -> Option<PathBuf> {
 /// not UTF-8.
 fn path_lock_token(path: &Path) -> String {
     let normalized: PathBuf = path.components().collect();
-    let mut token = format!(
-        "{:x}",
-        Sha256::digest(normalized.to_string_lossy().as_bytes())
-    );
-    token.truncate(16);
-    token
+    let digest = Sha256::digest(normalized.to_string_lossy().as_bytes());
+    // The first 8 bytes, as 16 hex digits.
+    base16ct::lower::encode_string(&digest[..8])
 }
 
 #[cfg(test)]

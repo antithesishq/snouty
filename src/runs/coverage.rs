@@ -769,8 +769,9 @@ pub(super) async fn cmd_runs_coverage(
 
     for module_id in without_positions {
         eprintln!(
-            "module {} has no source positions, so build it with debug info: \
-             for Rust, debug = 1 or -g; for C and C++, -g",
+            "module {} has no source positions: it was built without debug info \
+             (for Rust, debug = 1 or -g; for C and C++, -g), or its binary was not \
+             provided for symbolization",
             sanitize(&module_id)
         );
     }

@@ -92,7 +92,7 @@ stdout '\{"address":"3","begin_line":9,"begin_column":5,"end_line":9,"end_column
 
 # A module without files or positions: its functions hang from the module,
 # identical rows print once with a count, a function with only empty rows
-# has no table, and a note on stderr asks for debug info.
+# has no table, and a note on stderr names the two causes.
 snouty runs coverage run-3 --rollup none
 stdout -literal '   60.0%  3/5        ┣━━ antithesis_init'
 stdout '^ +┃   -         77          0\.75   ×3$'
@@ -100,7 +100,7 @@ stdout '^ +┃   -         -           -      ×2$'
 stdout -literal '    0.0%  0/2        ┗━━ nodebug::idle'
 ! stdout '(no file)'
 ! stdout '            LOCATION(?s).*LOCATION'
-stderr '^module 5d1e0b0e4c3f2a1b has no source positions'
+stderr '^module 5d1e0b0e4c3f2a1b has no source positions: it was built without debug info .*, or its binary was not provided for symbolization$'
 snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'

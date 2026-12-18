@@ -118,3 +118,10 @@ stderr 'run not found: no-such-run'
 stderr 'run 0df9ac1f5155c14f88ea41f5ad503e07-61-1 has no coverage'
 stderr 'release 68\.0 or later'
 ! stderr '^> GET'
+
+# A run that is still starting answers at once, with no wait for it to be
+# ready.
+snouty runs coverage session-starting
+! stderr 'waiting'
+stderr '^0 locations · – reached · run starting$'
+stderr 'the run is in progress, so re-run the command later'

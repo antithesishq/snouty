@@ -33,8 +33,7 @@ use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
 
-use super::ready;
-use super::{READY_POLL, format_count_si, mid_stream_error, stream_error_message, terminal_width};
+use super::{format_count_si, mid_stream_error, stream_error_message, terminal_width};
 
 /// One location of the stream. A `Stream_Error` line fails.
 fn parse_location(json: Value) -> Result<Location> {
@@ -708,7 +707,6 @@ pub(super) async fn cmd_runs_coverage(
     let run_id = run_id.as_str();
     api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
-    ready::wait_until_ready(api, run_id, READY_POLL).await?;
 
     let mut seen = HashSet::new();
     let mut requests: Vec<Option<&str>> = module_ids
@@ -720,8 +718,6 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    // A run from MIN_COVERAGE_RELEASE on serves its locations once it is
-    // ready, so a 404 is final.
     let locations = stream::iter(requests)
         .then(|module_id| async move {
             Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())

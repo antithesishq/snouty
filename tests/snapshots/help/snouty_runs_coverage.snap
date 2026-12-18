@@ -37,9 +37,8 @@ its name, or null for the locations of a module that has no catalog, and has the
 `locations`, each with its `address`, its position and its `first_reached`, with
 the vtime as a JSON number. The counts are exact.
 
-While the run is in progress, the output is the coverage up to now. The run must
-be ready or complete. If it is not, the command waits until it is ready, and
-says that it waits.
+While the run is in progress, the output is the coverage up to now, which is
+empty until the run first reaches a location.
 
 Examples:
   snouty runs coverage <run_id>

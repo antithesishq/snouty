@@ -1193,7 +1193,8 @@ impl AntithesisApi {
 
     /// The run's instrumented locations, as NDJSON `Location_Coverage`
     /// records: every location of `module_id`, or of every module. Cached as
-    /// the response headers allow.
+    /// the response headers allow. A run from [`MIN_COVERAGE_RELEASE`] on
+    /// answers from its start, so a 404 says "run not found".
     #[cached(stream)]
     pub async fn get_coverage_locations(
         &self,
@@ -1209,7 +1210,7 @@ impl AntithesisApi {
                 let policy = self.cache.headers_policy(response.headers());
                 Ok(json_lines(response.into_inner().into_inner()).with_tag(policy))
             }
-            Err(err) => Err(self.client_error(err).await),
+            Err(err) => Err(run_not_found(run_id, self.client_error(err).await)),
         }
     }
 

@@ -6,8 +6,10 @@ classes and functions. Use it to find code that the run never reached, and the
 moment where it first reached a location. Runs created before release 68.0 have
 no coverage.
 
-Each line starts with the share of the locations under it that the run reached,
-and the reached and total counts: `66.7%  2/3`.
+A header line names the columns. Each line starts with COVERAGE, the share of
+the locations under it that the run reached, and REACHED, the reached and total
+counts: `66.7%  2/3`. The header then names the levels of the tree down to
+--rollup: `MODULE / FILE`, or `MODULE / FILE / CLASS / FUNCTION`.
 
 --rollup sets the deepest level: `file` (the default), `function`, or `none` for
 every location. With `none`, a table of the function's locations hangs under

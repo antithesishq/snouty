@@ -24,14 +24,16 @@ stdout '^\{"module_id":.*"files":\[\{"file":.*"classes":\[\{"class":.*"functions
 [staging] skip
 
 # By file, the default: a line per module, in the order the API sends them,
-# with its name and language, then its files. COVERAGE leads each line.
+# with its name and language, then its files, under one header that names
+# the levels. COVERAGE leads each line.
 mock-runs-server
 snouty --verbose runs coverage run-1
-stdout -literal ' 60.0%  3/5     module d85d838a38496ad7233432355829abc7d2333c33  rusthello  native'
-stdout -literal ' 66.7%  2/3     ┣━━ src/main.rs'
-stdout -literal ' 50.0%  1/2     ┗━━ src/work.rs'
-stdout -literal '100.0%  1/1     module go-20e55e2f1623  instrhello/internal/work  Go'
-stdout -literal '100.0%  1/1     ┗━━ internal/work/spin.go'
+stdout -count=1 '^COVERAGE  REACHED    MODULE / FILE$'
+stdout -literal '   60.0%  3/5        module d85d838a38496ad7233432355829abc7d2333c33  rusthello  native'
+stdout -literal '   66.7%  2/3        ┣━━ src/main.rs'
+stdout -literal '   50.0%  1/2        ┗━━ src/work.rs'
+stdout -literal '  100.0%  1/1        module go-20e55e2f1623  instrhello/internal/work  Go'
+stdout -literal '  100.0%  1/1        ┗━━ internal/work/spin.go'
 stderr '^6 locations · 66\.7% reached · run completed$'
 stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
 ! stderr 'in progress'
@@ -40,17 +42,19 @@ stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
 # field (Worker) or a demangled name (Spinner). A file of free functions only
 # has no class level.
 snouty runs coverage run-1 --rollup function
-stdout -literal '100.0%  1/1     ┃   ┣━━ (no class)'
-stdout -literal '100.0%  1/1     ┃   ┃   ┗━━ rusthello::main'
-stdout -literal ' 50.0%  1/2     ┃   ┗━━ Spinner'
-stdout -literal ' 50.0%  1/2     ┃       ┗━━ spin'
-stdout -literal ' 50.0%  1/2         ┗━━ rusthello::work::step'
-stdout -literal '100.0%  1/1         ┗━━ Worker'
-stdout -literal '100.0%  1/1             ┗━━ Spin'
+stdout -literal 'COVERAGE  REACHED    MODULE / FILE / CLASS / FUNCTION'
+stdout -literal '  100.0%  1/1        ┃   ┣━━ (no class)'
+stdout -literal '  100.0%  1/1        ┃   ┃   ┗━━ rusthello::main'
+stdout -literal '   50.0%  1/2        ┃   ┗━━ Spinner'
+stdout -literal '   50.0%  1/2        ┃       ┗━━ spin'
+stdout -literal '   50.0%  1/2            ┗━━ rusthello::work::step'
+stdout -literal '  100.0%  1/1            ┗━━ Worker'
+stdout -literal '  100.0%  1/1                ┗━━ Spin'
 
 # By location: a table under each function. Two locations at one place are
 # two rows, and an unreached one has a `-` for its moment.
 snouty runs coverage run-1 --rollup none
+stdout -literal 'COVERAGE  REACHED    MODULE / FILE / CLASS / FUNCTION'
 stdout '┃   ┃       LOCATION +INPUT_HASH +VTIME$'
 stdout '┃   ┃       13:5 +-3625518438076122494 +12\.84610243188217$'
 stdout -count=2 '        4:5 +'
@@ -74,6 +78,7 @@ stderr -literal 'the run is in progress, so re-run the command later for more co
 # --json prints a module per line, nested down to the rollup, with each
 # vtime as a JSON number, and no status line.
 snouty --json runs coverage run-1
+! stdout 'COVERAGE'
 stdout -count=2 '^\{"module_id":'
 stdout '"module_name":"rusthello","language":"native","reached":3,"total":5,"files":\[\{"file":"src/main\.rs","reached":2,"total":3\}'
 ! stdout '"classes"'
@@ -89,10 +94,10 @@ stdout '\{"address":"3","begin_line":9,"begin_column":5,"end_line":9,"end_column
 # identical rows print once with a count, a function with only empty rows
 # has no table, and a note on stderr asks for debug info.
 snouty runs coverage run-3 --rollup none
-stdout -literal ' 60.0%  3/5     ┣━━ antithesis_init'
+stdout -literal '   60.0%  3/5        ┣━━ antithesis_init'
 stdout '^ +┃   -         77          0\.75   ×3$'
 stdout '^ +┃   -         -           -      ×2$'
-stdout -literal '  0.0%  0/2     ┗━━ nodebug::idle'
+stdout -literal '    0.0%  0/2        ┗━━ nodebug::idle'
 ! stdout '(no file)'
 ! stdout '            LOCATION(?s).*LOCATION'
 stderr '^module 5d1e0b0e4c3f2a1b has no source positions'

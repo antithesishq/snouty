@@ -326,10 +326,28 @@ impl Module {
 /// The fewest columns that a cut label keeps, however narrow the terminal.
 const MIN_LABEL: usize = 8;
 
-/// A node with the COVERAGE cell in its gutter.
+/// The widths of the COVERAGE and REACHED columns. A count has at most four
+/// characters (`999k`), so the columns line up across modules.
+const COVERAGE_WIDTH: usize = 8;
+const REACHED_WIDTH: usize = 9;
+
+/// The header line over the trees: the gutter columns, then the levels of
+/// the tree at `rollup`.
+fn header(rollup: CoverageRollup) -> String {
+    let levels = match rollup {
+        CoverageRollup::File => "MODULE / FILE",
+        CoverageRollup::Function | CoverageRollup::None => "MODULE / FILE / CLASS / FUNCTION",
+    };
+    format!(
+        "{:<COVERAGE_WIDTH$}  {:<REACHED_WIDTH$}  {levels}",
+        "COVERAGE", "REACHED"
+    )
+}
+
+/// A node with the COVERAGE and REACHED cells in its gutter.
 fn node(counts: Counts, label: Vec<Span>, children: Vec<Node>) -> Node {
     let cell = format!(
-        "{:>6}  {:<6}",
+        "{:>COVERAGE_WIDTH$}  {:<REACHED_WIDTH$}",
         counts.percent(),
         format!(
             "{}/{}",
@@ -726,7 +744,9 @@ pub(super) async fn cmd_runs_coverage(
                 CoverageRollup::Function => Depth::Functions,
                 CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
             };
-            if !first_module {
+            if first_module {
+                outln!("{}", header(rollup))?;
+            } else {
                 outln!()?;
             }
             outln!("{}", tree::render(&module_node(&module, &depth), width))?;
@@ -982,10 +1002,13 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n \
-             50.0%  1/2     ┗━━ a.rs\n\
-             100.0%  1/1         ┣━━ main\n  \
-             0.0%  0/1         ┗━━ step"
+            [
+                "   50.0%  1/2        module m",
+                "   50.0%  1/2        ┗━━ a.rs",
+                "  100.0%  1/1            ┣━━ main",
+                "    0.0%  0/1            ┗━━ step",
+            ]
+            .join("\n")
         );
     }
 
@@ -1040,6 +1063,32 @@ mod tests {
     }
 
     #[test]
+    fn the_header_names_the_levels_of_the_rollup() {
+        assert_eq!(
+            header(CoverageRollup::File),
+            "COVERAGE  REACHED    MODULE / FILE"
+        );
+        assert_eq!(
+            header(CoverageRollup::None),
+            "COVERAGE  REACHED    MODULE / FILE / CLASS / FUNCTION"
+        );
+        // The header's columns line up with a node's gutter.
+        let gutter = node(
+            Counts {
+                reached: 1,
+                total: 2,
+            },
+            Vec::new(),
+            Vec::new(),
+        )
+        .gutter;
+        assert_eq!(
+            measure_text_width(&gutter) + 2,
+            header(CoverageRollup::File).find("MODULE").unwrap()
+        );
+    }
+
+    #[test]
     fn a_module_without_files_has_no_file_level() {
         let module = Module::new(
             vec![bare("1", "f", true), bare("2", "g", false)],
@@ -1047,9 +1096,12 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n\
-             100.0%  1/1     ┣━━ f\n  \
-             0.0%  0/1     ┗━━ g"
+            [
+                "   50.0%  1/2        module m",
+                "  100.0%  1/1        ┣━━ f",
+                "    0.0%  0/1        ┗━━ g",
+            ]
+            .join("\n")
         );
     }
 
@@ -1069,9 +1121,12 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 66.7%  2/3     module m\n \
-             50.0%  1/2     ┣━━ (no function)\n\
-             100.0%  1/1     ┗━━ f"
+            [
+                "   66.7%  2/3        module m",
+                "   50.0%  1/2        ┣━━ (no function)",
+                "  100.0%  1/1        ┗━━ f",
+            ]
+            .join("\n")
         );
         let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
         assert_eq!(

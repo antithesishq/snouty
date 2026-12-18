@@ -1466,6 +1466,9 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
             location
         })
         .collect()
+    } else if MOCK_HIDDEN_SESSIONS.iter().any(|(id, ..)| *id == run_id) {
+        // A run that has not reached a location yet.
+        Vec::new()
     } else if !mock_run_known(run_id) {
         return mock_run_not_found(run_id);
     } else {

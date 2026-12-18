@@ -1,6 +1,6 @@
-Show which instrumented code of a run it reached, as a tree of modules, files, classes and functions. Use it to find code that the run never reached, and the moment where it first reached a location. Runs created before release 67.6 have no coverage.
+Show which instrumented code of a run it reached, as a tree of modules, files, classes and functions. Use it to find code that the run never reached, and the moment where it first reached a location. Runs created before release 68.0 have no coverage.
 
-Each line starts with the share of the locations under it that the run reached, and the reached and total counts: `66.7%  2/3`.
+A header line names the columns. Each line starts with COVERAGE, the share of the locations under it that the run reached, and REACHED, the reached and total counts: `66.7%  2/3`. The header then names the levels of the tree down to {{ t("--rollup")? }}: `MODULE / FILE`, or `MODULE / FILE / CLASS / FUNCTION`.
 
 {{ t("--rollup")? }} sets the deepest level: `file` (the default), `function`, or `none` for every location. With `none`, a table of the function's locations hangs under each function, in source order: LOCATION, the line and column where it starts, then INPUT_HASH and VTIME, the moment where the run first reached it. A reached location is plain, an unreached one dim, and an empty cell is `-`. Several locations can start at one place, such as the copies of a generic function, or the two outcomes of a branch. Identical rows print once, followed by `×N`, the number of locations. A row of empty cells comes last.
 
@@ -14,7 +14,7 @@ VTIME prints whole. A status line under the output counts the locations, and giv
 
 With {{ t("--json")? }}, each module prints as one JSON object on its own line, nested like the text down to {{ t("--rollup")? }}: the module's `module_id`, `module_name`, `language`, `reached` and `total`, then `files`, each with its `classes`, each with its `functions`. A class is its full name, or null for free functions. A function is its name, or null for the locations of a module that has no catalog, and has the `first_reached` moment of its earliest location, and with `none` its `locations`, each with its `address`, its position and its `first_reached`, with the vtime as a JSON number. The counts are exact.
 
-While the run is in progress, the output is the coverage up to now. The run must be ready or complete. If it is not, the command waits until it is ready, and says that it waits.
+While the run is in progress, the output is the coverage up to now, which is empty until the run first reaches a location.
 
 Examples:
   {{ t("snouty runs coverage <run_id>")? }}

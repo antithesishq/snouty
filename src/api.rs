@@ -81,8 +81,8 @@ pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
 /// Only a run created on this release or later has a run status stream.
 pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 
-/// Only a run created on this release or later has full coverage: before 68.0
-/// the fuzzer writes reached locations only behind an internal flag.
+/// Only a run created on this release or later has coverage. An earlier
+/// fuzzer writes reached locations only behind an internal flag.
 pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 0);
 
 /// The first tenant release whose execute-command API takes `container`.
@@ -1214,9 +1214,9 @@ impl AntithesisApi {
     }
 
     /// Stream the modules that the run loaded, in the order that the server
-    /// published them. A run created before [`MIN_MODULES_RELEASE`] is
-    /// refused first (see [`ensure_module_list_supported`]). A later run can
-    /// still answer 404, so a 404 says that the run has no module list. The
+    /// published them. The caller refuses a run created before
+    /// [`MIN_MODULES_RELEASE`]. A later run can still answer 404, so a 404
+    /// says that the run has no module list. The
     /// caller reads the run first, so a run ID that names no run fails there.
     pub fn stream_run_modules<'a>(
         &'a self,
@@ -2038,7 +2038,7 @@ const MIN_PROPERTIES_VERSION: u32 = 52;
 const COVERAGE_PAGE_LIMIT: NonZeroU64 = NonZeroU64::new(1000).unwrap();
 
 /// Refuse a run created before [`MIN_COVERAGE_RELEASE`], before any request.
-pub(crate) fn ensure_coverage_supported(run_id: &str) -> Result<()> {
+pub fn ensure_coverage_supported(run_id: &str) -> Result<()> {
     if run_release(run_id).is_some_and(|release| release < MIN_COVERAGE_RELEASE) {
         let (major, minor) = MIN_COVERAGE_RELEASE;
         return Err(

@@ -19,7 +19,7 @@ use std::ops::Add;
 use std::pin::pin;
 
 use color_eyre::eyre::{Report, Result};
-use console::{Alignment, Style, measure_text_width, pad_str};
+use console::{Alignment, Style, measure_text_width, pad_str, truncate_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
 use indexmap::IndexMap;
 use serde::ser::{SerializeMap, Serializer};
@@ -326,9 +326,11 @@ impl Module {
 /// The fewest columns that a cut label keeps, however narrow the terminal.
 const MIN_LABEL: usize = 8;
 
-/// The widths of the COVERAGE and REACHED columns. A count has at most four
-/// characters (`999k`), so the columns line up across modules.
+/// The COVERAGE column is as wide as its header, which is wider than any
+/// percent.
 const COVERAGE_WIDTH: usize = 8;
+/// A count has at most four characters, so `999k/999k` fills the REACHED
+/// column.
 const REACHED_WIDTH: usize = 9;
 
 /// The header line over the trees: the gutter columns, then the levels of
@@ -680,8 +682,8 @@ fn by_module(
 }
 
 /// The name and language of each module, by ID. Without them the tree
-/// shows the IDs only, so a failure gives none. The command has already
-/// refused a run too old for coverage, and so for the module list.
+/// shows the IDs only, so a failure gives none. The caller refuses a run
+/// before [`api::MIN_COVERAGE_RELEASE`], so the run has a module list.
 async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, CoverageModule> {
     api.stream_run_modules(run_id)
         .map_ok(|module| (module.module_id.clone(), module))
@@ -706,7 +708,7 @@ pub(super) async fn cmd_runs_coverage(
     let run_id = run_id.as_str();
     api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
-    let run = ready::wait_until_ready(api, run_id, READY_POLL).await?;
+    ready::wait_until_ready(api, run_id, READY_POLL).await?;
 
     let mut seen = HashSet::new();
     let mut requests: Vec<Option<&str>> = module_ids
@@ -718,6 +720,8 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
+    // A run from MIN_COVERAGE_RELEASE on serves its locations once it is
+    // ready, so a 404 is final.
     let locations = stream::iter(requests)
         .then(|module_id| async move {
             Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
@@ -743,7 +747,7 @@ pub(super) async fn cmd_runs_coverage(
                 CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
             };
             if first_module {
-                outln!("{}", header(rollup))?;
+                outln!("{}", truncate_str(&header(rollup), width, "…"))?;
             } else {
                 outln!()?;
             }
@@ -770,13 +774,14 @@ pub(super) async fn cmd_runs_coverage(
             sanitize(&module_id)
         );
     }
+    let status = api.get_run(run_id).await?.untag().status;
     eprintln!(
         "{} · {} reached · run {}",
         count(counts.total, "location"),
         counts.percent(),
-        run.status.words()
+        status.words()
     );
-    if !run.status.is_terminal() {
+    if !status.is_terminal() {
         eprintln!("the run is in progress, so re-run the command later for more coverage");
     }
     Ok(())
@@ -1070,7 +1075,6 @@ mod tests {
             header(CoverageRollup::None),
             "COVERAGE  REACHED    MODULE / FILE / CLASS / FUNCTION"
         );
-        // The header's columns line up with a node's gutter.
         let gutter = node(
             Counts {
                 reached: 1,

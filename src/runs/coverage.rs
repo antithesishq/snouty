@@ -21,9 +21,8 @@ use std::iter::Sum;
 use std::ops::Add;
 use std::pin::pin;
 
-use color_eyre::Section;
 use color_eyre::eyre::{Report, Result};
-use console::{Alignment, Style, measure_text_width, pad_str};
+use console::{Alignment, Style, measure_text_width, pad_str, truncate_str};
 use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
 use indexmap::IndexMap;
 use serde::ser::{SerializeMap, Serializer};
@@ -31,18 +30,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::OutputOptions;
-use crate::api::{
-    self, AntithesisApi, CoverageModule, FirstReached, LocationCoverage as Location,
-    MIN_COVERAGE_RELEASE, RunDetail,
-};
+use crate::api::{self, AntithesisApi, CoverageModule, FirstReached, LocationCoverage as Location};
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
-use crate::error::{api_error_status, user_error};
 use crate::render::{Truncate, count, sanitize};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
 
-use super::ready::{self, Needs, RetryDecision, RetryPolicy};
-use super::{READY_POLL, format_count_si, mid_stream_error, stream_error_message, terminal_width};
+use super::{format_count_si, mid_stream_error, stream_error_message, terminal_width};
 
 /// One location of the stream. A `Stream_Error` line fails.
 fn parse_location(json: Value) -> Result<Location> {
@@ -339,10 +333,30 @@ impl Module {
 /// The fewest columns that a cut label keeps, however narrow the terminal.
 const MIN_LABEL: usize = 8;
 
-/// A node with the COVERAGE cell in its gutter.
+/// The COVERAGE column is as wide as its header, which is wider than any
+/// percent.
+const COVERAGE_WIDTH: usize = 8;
+/// A count has at most four characters, so `999k/999k` fills the REACHED
+/// column.
+const REACHED_WIDTH: usize = 9;
+
+/// The header line over the trees: the gutter columns, then the levels of
+/// the tree at `rollup`.
+fn header(rollup: CoverageRollup) -> String {
+    let levels = match rollup {
+        CoverageRollup::File => "MODULE / FILE",
+        CoverageRollup::Function | CoverageRollup::None => "MODULE / FILE / CLASS / FUNCTION",
+    };
+    format!(
+        "{:<COVERAGE_WIDTH$}  {:<REACHED_WIDTH$}  {levels}",
+        "COVERAGE", "REACHED"
+    )
+}
+
+/// A node with the COVERAGE and REACHED cells in its gutter.
 fn node(counts: Counts, label: Vec<Span>, children: Vec<Node>) -> Node {
     let cell = format!(
-        "{:>6}  {:<6}",
+        "{:>COVERAGE_WIDTH$}  {:<REACHED_WIDTH$}",
         counts.percent(),
         format!(
             "{}/{}",
@@ -648,32 +662,6 @@ fn write_module_json(module: &Module, rollup: CoverageRollup) -> std::io::Result
     out.flush()
 }
 
-/// The locations endpoint answers 404 for a while after the run is ready. A
-/// run created before [`MIN_COVERAGE_RELEASE`] answers 404 for good. The
-/// command waits for the run once, before its first request.
-pub(super) const COVERAGE_RETRY: RetryPolicy = RetryPolicy {
-    needs: Needs::Live,
-    waiting: "waiting for the run's coverage",
-    decide: |run, err| {
-        RetryDecision::retry_if(
-            api_error_status(err) == Some(404) && run.created_on_or_after(MIN_COVERAGE_RELEASE),
-        )
-    },
-};
-
-/// Annotate a locations error for `run`: a 404 from a run that will never
-/// have coverage.
-pub(super) fn explain_coverage_error(run: &RunDetail, err: Report) -> Report {
-    if api_error_status(&err) == Some(404) && !run.created_on_or_after(MIN_COVERAGE_RELEASE) {
-        let (major, minor) = MIN_COVERAGE_RELEASE;
-        user_error(format!("run {} has no coverage locations", run.run_id)).note(format!(
-            "coverage needs a run created on release {major}.{minor} or later"
-        ))
-    } else {
-        err
-    }
-}
-
 /// The locations, which arrive by module, as one `Vec` for each module.
 /// An error fails the module that it interrupts, so a module is whole or
 /// not yielded.
@@ -701,19 +689,17 @@ fn by_module(
 }
 
 /// The name and language of each module, by ID. Without them the tree
-/// shows the IDs only, so a failure gives none.
+/// shows the IDs only, so a failure gives none. The caller refuses a run
+/// before [`api::MIN_COVERAGE_RELEASE`], so the run has a module list.
 async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, CoverageModule> {
-    let labels = async {
-        api::ensure_module_list_supported(run_id)?;
-        api.stream_run_modules(run_id)
-            .map_ok(|module| (module.module_id.clone(), module))
-            .try_collect()
-            .await
-    };
-    labels.await.unwrap_or_else(|err: Report| {
-        log::debug!("no module names: {err:#}");
-        HashMap::new()
-    })
+    api.stream_run_modules(run_id)
+        .map_ok(|module| (module.module_id.clone(), module))
+        .try_collect()
+        .await
+        .unwrap_or_else(|err: Report| {
+            log::debug!("no module names: {err:#}");
+            HashMap::new()
+        })
 }
 
 /// The output mode of `runs coverage`, from the `--json` and `--lcov`
@@ -742,8 +728,8 @@ pub(super) async fn cmd_runs_coverage(
         (false, false) => Output::Text,
     };
     let run_id = run_id.as_str();
+    api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
-    ready::wait_until_ready(api, run_id, READY_POLL).await?;
 
     let mut seen = HashSet::new();
     let mut requests: Vec<Option<&str>> = module_ids
@@ -755,22 +741,12 @@ pub(super) async fn cmd_runs_coverage(
     if requests.is_empty() {
         requests.push(None);
     }
-    let locations =
-        stream::iter(requests)
-            .then(|module_id| {
-                ready::send_when_ready(
-                    api,
-                    run_id,
-                    READY_POLL,
-                    COVERAGE_RETRY,
-                    move || async move {
-                        Ok(api.get_coverage_locations(run_id, module_id).await?.untag())
-                    },
-                    explain_coverage_error,
-                )
-            })
-            .try_flatten()
-            .and_then(|line| future::ready(parse_location(line)));
+    let locations = stream::iter(requests)
+        .then(|module_id| async move {
+            Ok::<_, Report>(api.get_coverage_locations(run_id, module_id).await?.untag())
+        })
+        .try_flatten()
+        .and_then(|line| future::ready(parse_location(line)));
     let mut modules = pin!(by_module(locations));
     // LCOV has no module names.
     let (labels, first) = if output == Output::Lcov {
@@ -813,7 +789,9 @@ pub(super) async fn cmd_runs_coverage(
                     CoverageRollup::Function => Depth::Functions,
                     CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
                 };
-                if !first_module {
+                if first_module {
+                    outln!("{}", truncate_str(&header(rollup), width, "…"))?;
+                } else {
                     outln!()?;
                 }
                 outln!("{}", tree::render(&module_node(&module, &depth), width))?;
@@ -834,8 +812,9 @@ pub(super) async fn cmd_runs_coverage(
 
     for module_id in without_positions {
         eprintln!(
-            "module {} has no source positions, so build it with debug info: \
-             for Rust, debug = 1 or -g; for C and C++, -g",
+            "module {} has no source positions: it was built without debug info \
+             (for Rust, debug = 1 or -g; for C and C++, -g), or its binary was not \
+             provided for symbolization",
             sanitize(&module_id)
         );
     }
@@ -1070,10 +1049,13 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n \
-             50.0%  1/2     ┗━━ a.rs\n\
-             100.0%  1/1         ┣━━ main\n  \
-             0.0%  0/1         ┗━━ step"
+            [
+                "   50.0%  1/2        module m",
+                "   50.0%  1/2        ┗━━ a.rs",
+                "  100.0%  1/1            ┣━━ main",
+                "    0.0%  0/1            ┗━━ step",
+            ]
+            .join("\n")
         );
     }
 
@@ -1128,6 +1110,31 @@ mod tests {
     }
 
     #[test]
+    fn the_header_names_the_levels_of_the_rollup() {
+        assert_eq!(
+            header(CoverageRollup::File),
+            "COVERAGE  REACHED    MODULE / FILE"
+        );
+        assert_eq!(
+            header(CoverageRollup::None),
+            "COVERAGE  REACHED    MODULE / FILE / CLASS / FUNCTION"
+        );
+        let gutter = node(
+            Counts {
+                reached: 1,
+                total: 2,
+            },
+            Vec::new(),
+            Vec::new(),
+        )
+        .gutter;
+        assert_eq!(
+            measure_text_width(&gutter) + 2,
+            header(CoverageRollup::File).find("MODULE").unwrap()
+        );
+    }
+
+    #[test]
     fn a_module_without_files_has_no_file_level() {
         let module = Module::new(
             vec![bare("1", "f", true), bare("2", "g", false)],
@@ -1135,9 +1142,12 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 50.0%  1/2     module m\n\
-             100.0%  1/1     ┣━━ f\n  \
-             0.0%  0/1     ┗━━ g"
+            [
+                "   50.0%  1/2        module m",
+                "  100.0%  1/1        ┣━━ f",
+                "    0.0%  0/1        ┗━━ g",
+            ]
+            .join("\n")
         );
     }
 
@@ -1157,9 +1167,12 @@ mod tests {
         );
         assert_eq!(
             tree::render(&module_node(&module, &Depth::Functions), usize::MAX),
-            " 66.7%  2/3     module m\n \
-             50.0%  1/2     ┣━━ (no function)\n\
-             100.0%  1/1     ┗━━ f"
+            [
+                "   66.7%  2/3        module m",
+                "   50.0%  1/2        ┣━━ (no function)",
+                "  100.0%  1/1        ┗━━ f",
+            ]
+            .join("\n")
         );
         let json = serde_json::to_value(Json(&module, CoverageRollup::Function)).unwrap();
         assert_eq!(

@@ -48,9 +48,8 @@ pub(super) fn parse(text: &str) -> askama::Result<Example> {
 }
 
 /// Replaces each line continuation outside quotes with a space. `shlex`
-/// reads a continuation before an indented line as an empty word. A
-/// continuation inside quotes is left to `shlex`, which removes it as `sh`
-/// does.
+/// reads a continuation before an indented line as an empty word. `shlex`
+/// handles a continuation inside quotes as `sh` does.
 fn join_lines(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut quote = None;

@@ -951,9 +951,6 @@ fn mock_route(
             } else if let Some(run_id) = rest.strip_suffix("/coverage/locations") {
                 let (s, b) = mock_route_coverage_locations(run_id, query);
                 (s, b, if s == 200 { ndjson } else { json }, false)
-            } else if let Some(run_id) = rest.strip_suffix("/coverage") {
-                let (s, b) = mock_route_run_coverage(run_id, query);
-                (s, b, if s == 200 { ndjson } else { json }, false)
             } else if let Some(run_id) = rest.strip_suffix("/modules") {
                 let (s, b) = mock_route_list_run_modules(run_id);
                 (s, b, json, false)
@@ -1031,14 +1028,6 @@ fn mock_query_param(query: Option<&str>, key: &str) -> Option<String> {
     form_urlencoded::parse(query?.as_bytes())
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
-}
-
-/// Every value of a repeated parameter, as in `status=Passing&status=Failing`.
-fn mock_query_params(query: Option<&str>, key: &str) -> Vec<String> {
-    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .filter(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
-        .collect()
 }
 
 // (run_id, status, created_at, launcher, description). An empty description
@@ -1267,21 +1256,12 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
     ("run-stream-error", "in_progress", Some("Ready")),
     ("run-stream-cut", "in_progress", Some("Ready")),
     (MOCK_OLD_RELEASE_RUN, "in_progress", None),
-    (MOCK_COVERAGE_CHANGED_RUN, "in_progress", Some("Ready")),
-    (MOCK_NO_COVERAGE_TOTALS_RUN, "in_progress", Some("Ready")),
 ];
 
 /// An in-progress run from a release before `MIN_SEARCH_RELEASE`, whose
 /// events search answers 404 and whose run status stream answers 409. A run
 /// from before release 64.0 has no sub-status, so it is ready.
 pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
-
-/// A run in progress with the locations of run-1, whose coverage totals lack
-/// the Go module, as if it loaded between the two reads.
-const MOCK_COVERAGE_CHANGED_RUN: &str = "run-coverage-changed";
-
-/// A run on a tenant without the coverage totals route.
-const MOCK_NO_COVERAGE_TOTALS_RUN: &str = "run-no-coverage-totals";
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {
     if let Some(&(_, status, sub_status)) =
@@ -1486,7 +1466,7 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
             location
         })
         .collect()
-    } else if !mock_run_known(run_id) && run_id != MOCK_COVERAGE_CHANGED_RUN {
+    } else if !mock_run_known(run_id) {
         return mock_run_not_found(run_id);
     } else {
         vec![
@@ -1526,141 +1506,6 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
         .into_iter()
         .filter(|l| module_id.as_deref().is_none_or(|id| l["module_id"] == id))
         .map(|l| l.to_string() + "\n")
-        .collect();
-    (200, lines.concat())
-}
-
-/// The coverage totals that the mock server counts from `locations`: for
-/// each module, its function rows, then its file rows, then its module row.
-/// A module that `MOCK_MODULES` does not list is named by its ID.
-pub fn mock_coverage_totals(locations: &[serde_json::Value]) -> Vec<serde_json::Value> {
-    use std::collections::{BTreeMap, HashSet};
-
-    use indexmap::IndexMap;
-    use serde_json::{Value, json};
-
-    let totals = |locations: &[&Value]| {
-        let covered = locations
-            .iter()
-            .filter(|location| location.get("first_reached").is_some())
-            .count();
-        let mut row = json!({
-            "locations": {"total": locations.len(), "covered": covered},
-        });
-        if let Some(first) = locations
-            .iter()
-            .filter_map(|location| location.get("first_reached"))
-            .min_by(|a, b| {
-                let seconds = |reached: &Value| reached["run_seconds"].as_f64().unwrap();
-                seconds(a).total_cmp(&seconds(b))
-            })
-        {
-            row["first_reached"] = first.clone();
-        }
-        row
-    };
-    let mut rows = Vec::new();
-    let mut modules: IndexMap<&str, Vec<&Value>> = IndexMap::new();
-    for location in locations {
-        modules
-            .entry(location["module_id"].as_str().unwrap())
-            .or_default()
-            .push(location);
-    }
-    for (&module_id, locations) in &modules {
-        let mut files: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        let mut functions: BTreeMap<_, Vec<&Value>> = BTreeMap::new();
-        for &location in locations {
-            let file = location.get("file").and_then(Value::as_str);
-            if let Some(file) = file {
-                files.entry(file).or_default().push(location);
-            }
-            if let Some(function) = location.get("function").and_then(Value::as_str) {
-                let class = location.get("class").and_then(Value::as_str);
-                functions
-                    .entry((file, class, function))
-                    .or_default()
-                    .push(location);
-            }
-        }
-        for ((file, class, function), locations) in &functions {
-            let mut row = totals(locations);
-            row["kind"] = "function".into();
-            row["module_id"] = module_id.into();
-            row["name"] = (*function).into();
-            if let Some(file) = file {
-                row["path"] = (*file).into();
-            }
-            if let Some(class) = class {
-                row["class"] = (*class).into();
-            }
-            rows.push(row);
-        }
-        let reached_functions = |locations: &[&Value]| {
-            let mut all = HashSet::new();
-            let mut reached = HashSet::new();
-            for location in locations {
-                let function = (&location["file"], &location["class"], &location["function"]);
-                all.insert(function);
-                if location.get("first_reached").is_some() {
-                    reached.insert(function);
-                }
-            }
-            json!({"total": all.len(), "covered": reached.len()})
-        };
-        for (file, locations) in &files {
-            let mut row = totals(locations);
-            row["kind"] = "file".into();
-            row["module_id"] = module_id.into();
-            row["path"] = (*file).into();
-            row["functions"] = reached_functions(locations);
-            rows.push(row);
-        }
-        let label = MOCK_MODULES.iter().find(|(id, ..)| *id == module_id);
-        let mut row = totals(locations);
-        row["kind"] = "module".into();
-        row["module_id"] = module_id.into();
-        row["name"] = label.map_or(module_id, |(_, name, ..)| name).into();
-        row["has_catalog"] = true.into();
-        if let Some((_, _, Some(language), _)) = label {
-            row["language"] = (*language).into();
-        }
-        row["functions"] = reached_functions(locations);
-        let reached_files = files
-            .values()
-            .filter(|locations| locations.iter().any(|l| l.get("first_reached").is_some()))
-            .count();
-        row["files"] = json!({"total": files.len(), "covered": reached_files});
-        rows.push(row);
-    }
-    rows
-}
-
-/// The coverage totals of a run, from its mock locations, of the kinds that
-/// the query asks for. The route filters by `module_id`, as the server does.
-/// A `Stream_Error` line passes through.
-fn mock_route_run_coverage(run_id: &str, query: Option<&str>) -> (u16, String) {
-    if run_id == MOCK_NO_COVERAGE_TOTALS_RUN {
-        return (404, MOCK_BARE_404_BODY.to_string());
-    }
-    let (status, body) = mock_route_coverage_locations(run_id, query);
-    if status != 200 {
-        return (status, body);
-    }
-    let kinds = mock_query_params(query, "kind");
-    let lines: Vec<serde_json::Value> = body
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let (locations, errors): (Vec<_>, Vec<_>) = lines
-        .into_iter()
-        .partition(|line| line.get("module_id").is_some());
-    let lines: Vec<String> = mock_coverage_totals(&locations)
-        .into_iter()
-        .filter(|row| kinds.is_empty() || kinds.iter().any(|kind| row["kind"] == kind.as_str()))
-        .filter(|row| run_id != MOCK_COVERAGE_CHANGED_RUN || row["module_id"] != "go-20e55e2f1623")
-        .chain(errors)
-        .map(|row| row.to_string() + "\n")
         .collect();
     (200, lines.concat())
 }
@@ -1842,7 +1687,10 @@ fn mock_route_list_run_properties(run_id: &str, query: Option<&str>) -> (u16, St
     }
 
     // The status filter repeats: `status=Passing&status=Failing`.
-    let statuses = mock_query_params(query, "status");
+    let statuses: Vec<String> = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(k, _)| k == "status")
+        .map(|(_, v)| v.into_owned())
+        .collect();
     let after = mock_query_param(query, "after");
 
     let [failing, failing_nonevent, pending, passing] = MOCK_PROPERTIES;

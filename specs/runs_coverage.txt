@@ -1,7 +1,8 @@
 # snouty runs coverage
 #
-# runs coverage reads the run's coverage totals, and with --rollup none its
-# locations.
+# runs coverage reads the run's locations
+# (`GET /api/v0/runs/{run_id}/coverage/locations`), and the module list for
+# the module names.
 
 # A small module with a reached location shows a tree.
 mock-runs-server
@@ -34,16 +35,13 @@ stdout -literal ' 50.0%  1/2     ┗━━ src/work.rs'
 stdout -literal '100.0%  1/1     module go-20e55e2f1623  instrhello/internal/work  Go'
 stdout -literal '100.0%  1/1     ┗━━ internal/work/spin.go'
 stderr '^6 locations · 66\.7% reached · run completed$'
-stderr '^> GET .*/api/v0/runs/run-1/coverage\?kind=module&kind=file$'
-! stderr '/coverage/locations'
-! stderr '/modules'
+stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
 ! stderr 'in progress'
 
-# By function: free functions first, then each class by name, from the
-# API's class field (Worker) or a demangled name (Spinner). A file of free
-# functions only has no class level.
-snouty --verbose runs coverage run-1 --rollup function
-stderr '^> GET .*/api/v0/runs/run-1/coverage\?kind=module&kind=file&kind=function$'
+# By function: free functions first, then each class, from the API's class
+# field (Worker) or a demangled name (Spinner). A file of free functions only
+# has no class level.
+snouty runs coverage run-1 --rollup function
 stdout -literal '100.0%  1/1     ┃   ┣━━ (no class)'
 stdout -literal '100.0%  1/1     ┃   ┃   ┗━━ rusthello::main'
 stdout -literal ' 50.0%  1/2     ┃   ┗━━ Spinner'
@@ -54,9 +52,7 @@ stdout -literal '100.0%  1/1             ┗━━ Spin'
 
 # By location: a table under each function. Two locations at one place are
 # two rows, and an unreached one has a `-` for its moment.
-snouty --verbose runs coverage run-1 --rollup none
-stderr '^> GET .*/api/v0/runs/run-1/coverage\?kind=module&kind=file&kind=function$'
-stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
+snouty runs coverage run-1 --rollup none
 stdout '┃   ┃       LOCATION +INPUT_HASH +VTIME$'
 stdout '┃   ┃       13:5 +-3625518438076122494 +12\.84610243188217$'
 stdout -count=2 '        4:5 +'
@@ -64,7 +60,7 @@ stdout '        4:5 +- +-$'
 
 # --module asks the server for one module, and a repeated one asks once.
 snouty --verbose runs coverage run-1 --module go-20e55e2f1623 --module go-20e55e2f1623
-stderr -count=1 '^> GET .*/coverage\?kind=module&kind=file&module_id=go-20e55e2f1623'
+stderr -count=1 '^> GET .*/coverage/locations\?module_id=go-20e55e2f1623'
 stderr '^1 location · 100\.0% reached'
 
 # A module the run does not have prints nothing.
@@ -107,11 +103,10 @@ stdout -count=7 '"address":'
 ! stderr 'source positions'
 
 # --lcov reads only the locations, and writes a record for each file: its
-# functions, with the class if any, then its lines, hit when any location
-# on the line was reached.
+# functions, with the class if any, then its lines.
 snouty --verbose runs coverage run-1 --lcov
 stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
-! stderr '/coverage\?'
+! stderr '/modules'
 stdout -count=3 '^end_of_record$'
 stdout '^SF:src/main\.rs\nFN:7,<rusthello::Spinner>::spin\nFN:13,rusthello::main\n'
 stdout '^FNDA:1,rusthello::main$'
@@ -131,24 +126,9 @@ stderr '--lcov.* cannot be used with .*--json'
 ! snouty runs coverage run-1 --lcov --rollup none
 stderr '--lcov.* cannot be used with .*--rollup'
 
-# A module that changes between the reads of a run in progress fails.
-! snouty runs coverage run-coverage-changed --rollup none
-stderr 'module go-20e55e2f1623 changed while snouty read the coverage of run run-coverage-changed'
-stderr 'run the command again'
-
-# A tenant without coverage totals says which release it needs.
-! snouty runs coverage run-no-coverage-totals
-stderr 'the tenant does not serve coverage totals'
-stderr 'tenant release 69\.0 or later'
-
-# A Stream_Error line fails the command, from the totals or the locations.
+# A Stream_Error line fails the command.
 ! snouty --json runs coverage run-stream-error
 stderr 'the server reported an error mid-stream: mock stream failure'
-! snouty --json runs coverage run-stream-error --rollup none
-stderr 'the server reported an error mid-stream: mock stream failure'
 
-# A run from before coverage fails before any request.
-! snouty --verbose runs coverage 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6
-stderr 'run 5d0c66ae9b2e4f1d8c7a3b6e1f0a9d84-67-6 has no coverage'
-stderr 'release 68\.0 or later'
-! stderr '> GET'
+! snouty runs coverage no-such-run
+stderr 'run not found: no-such-run'

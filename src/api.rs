@@ -46,13 +46,12 @@ mod generated {
 use crate::ndjson::{JsonStream, json_lines};
 pub(crate) use generated::types::Params as RunParams;
 pub use generated::types::{
-    BuildLogLine, CoverageCounts, CoverageModule, CoverageModuleInstance, CoverageSummaryFile,
-    CoverageSummaryFunction, CoverageSummaryModule, Event, EventProperty,
+    BuildLogLine, CoverageModule, CoverageModuleInstance, Event, EventProperty,
     ExecuteCommandRequestSourceRunId as SourceRunId,
     ExecuteCommandRequestSourceSessionId as SourceSessionId, FaultTolerance, FirstReached,
-    GetRunCoverageKindItem, LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property,
-    PropertyStatus, RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus,
-    RunStreamNotificationType, RunSummary, UsageEntry,
+    LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property, PropertyStatus,
+    RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus, RunStreamNotificationType,
+    RunSummary, UsageEntry,
 };
 
 /// The outcome of a launch or debugging-launch request, and the `--json` output
@@ -82,14 +81,9 @@ pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
 /// Only a run created on this release or later has a run status stream.
 pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
 
-/// Only a run created on this release or later has full coverage: before 68.0
-/// the fuzzer writes reached locations only behind an internal flag.
-pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 0);
-
-/// The first tenant release that serves the coverage totals. An earlier
-/// tenant answers 404. `runs coverage` assumes the tenant meets this;
-/// `snouty doctor` checks it.
-pub const MIN_COVERAGE_TENANT_RELEASE: (u64, u64) = (69, 0);
+/// Only a run created on this release or later has coverage locations: the
+/// earliest release seen to serve them (orbitinghail, release 67.6).
+pub const MIN_COVERAGE_RELEASE: (u64, u64) = (67, 6);
 
 /// The first tenant release whose execute-command API takes `container`.
 /// Earlier releases reject the field, and this release requires it. `runs exec`
@@ -1219,33 +1213,6 @@ impl AntithesisApi {
         }
     }
 
-    /// The run's coverage totals, as NDJSON `Coverage_Summary_*` records of
-    /// the `kinds` asked for: of `module_id`, or of every module. Cached as
-    /// the response headers allow.
-    #[cached(stream)]
-    pub async fn get_run_coverage(
-        &self,
-        run_id: &str,
-        module_id: Option<&str>,
-        kinds: &[GetRunCoverageKindItem],
-    ) -> Result<Tagged<JsonStream, CachePolicy>> {
-        let mut request = self
-            .client
-            .get_run_coverage()
-            .run_id(run_id)
-            .kind(kinds.to_vec());
-        if let Some(module_id) = module_id {
-            request = request.module_id(module_id);
-        }
-        match request.send().await {
-            Ok(response) => {
-                let policy = self.cache.headers_policy(response.headers());
-                Ok(json_lines(response.into_inner().into_inner()).with_tag(policy))
-            }
-            Err(err) => Err(self.client_error(err).await),
-        }
-    }
-
     /// Stream the modules that the run loaded, in the order that the server
     /// published them. A run created before [`MIN_MODULES_RELEASE`] is
     /// refused first (see [`ensure_module_list_supported`]). A later run can
@@ -2071,18 +2038,6 @@ const MIN_PROPERTIES_VERSION: u32 = 52;
 const COVERAGE_PAGE_LIMIT: NonZeroU64 = NonZeroU64::new(1000).unwrap();
 
 /// Refuse a run created before [`MIN_MODULES_RELEASE`], before any request.
-pub fn ensure_coverage_supported(run_id: &str) -> Result<()> {
-    if run_release(run_id).is_some_and(|release| release < MIN_COVERAGE_RELEASE) {
-        let (major, minor) = MIN_COVERAGE_RELEASE;
-        return Err(
-            user_error(format!("run {run_id} has no coverage")).note(format!(
-                "coverage needs a run created on release {major}.{minor} or later"
-            )),
-        );
-    }
-    Ok(())
-}
-
 pub(crate) fn ensure_module_list_supported(run_id: &str) -> Result<()> {
     let (major, _) = MIN_MODULES_RELEASE;
     ensure_resource_supported(run_id, major as u32, "module list")

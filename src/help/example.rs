@@ -28,7 +28,7 @@ pub(super) struct Example {
 /// Parses each snouty command of `text`. An example can span lines, each but the last
 /// ending in `\`.
 pub(super) fn parse(text: &str) -> askama::Result<Example> {
-    let words = shlex::split(&text.replace("\\\n", " "))
+    let words = shlex::split(&join_lines(text))
         .ok_or_else(|| error(format!("{text}: not shell words")))?;
     let mut commands = words
         .split(|word| is_shell_operator(word))
@@ -45,6 +45,39 @@ pub(super) fn parse(text: &str) -> askama::Result<Example> {
         matches,
         in_pipeline: words.iter().any(|word| is_shell_operator(word)),
     })
+}
+
+/// Replaces each line continuation outside quotes with a space. `shlex`
+/// reads a continuation before an indented line as an empty word. A
+/// continuation inside quotes is left to `shlex`, which removes it as `sh`
+/// does.
+fn join_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None | Some('"'), '\\') => {
+                let next = chars.next();
+                if quote.is_none() && next == Some('\n') {
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                    out.extend(next);
+                }
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            (Some(open), _) if open == c => {
+                quote = None;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 impl Example {
@@ -326,6 +359,21 @@ mod tests {
         );
         let call = parse("snouty doctor").unwrap().to_call("").unwrap();
         assert_eq!(call.render(Some("  ")), "doctor");
+    }
+
+    #[test]
+    fn a_continuation_joins_lines_only_outside_quotes() {
+        let text = "snouty runs list \\\n    --launcher \"a\\\\\n\" \\\n    --limit 5";
+        let launcher = "a\\\n";
+        let example = parse(text).unwrap();
+        assert_eq!(
+            from_command_line(&example.matches, "launcher"),
+            Some(vec![launcher.to_owned()])
+        );
+        assert_eq!(
+            from_command_line(&example.matches, "limit"),
+            Some(vec!["5".to_owned()])
+        );
     }
 
     /// An example runs as its tool call does: the command line of the call

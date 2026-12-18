@@ -160,6 +160,11 @@ fn split_class(class: Option<String>, function: String) -> (Option<String>, Stri
     (Some(class.to_string()), function)
 }
 
+/// The class of a location's function. An empty class is none.
+pub fn class(location: &Location) -> Option<&str> {
+    location.class.as_deref().filter(|class| !class.is_empty())
+}
+
 fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
     (value.is_none(), value)
 }
@@ -252,7 +257,7 @@ impl File {
         for location in locations {
             functions
                 .entry((
-                    location.class.clone().filter(|class| !class.is_empty()),
+                    class(&location).map(str::to_string),
                     location.function.clone(),
                 ))
                 .or_default()
@@ -780,47 +785,46 @@ pub(super) async fn cmd_runs_coverage(
     let mut first_module = true;
     let mut next = first?;
     while let Some(locations) = next {
-        if output == Output::Lcov {
-            counts = counts + Counts::of(&locations);
-            let mut out = BufWriter::new(crate::stdio::stdout().lock());
-            let placed = lcov::write_module(&mut out, &locations)?;
-            out.flush()?;
-            let module_id = &locations[0].module_id;
-            // The catalog names the functions, so a module with names but
-            // no positions lacks debug info.
-            let named = locations.iter().any(|location| location.function.is_some());
-            match (placed, named) {
-                (true, _) => {}
-                (false, true) => without_positions.push(module_id.clone()),
-                (false, false) => eprintln!(
-                    "module {} has no symbol catalog, so it has no LCOV record",
-                    sanitize(module_id)
-                ),
+        counts = counts + Counts::of(&locations);
+        match output {
+            Output::Lcov => {
+                let mut out = BufWriter::new(crate::stdio::stdout().lock());
+                let placed = lcov::write_module(&mut out, &locations)?;
+                out.flush()?;
+                if !placed {
+                    let module_id = locations[0].module_id.clone();
+                    // The catalog names the functions, so a module with
+                    // names but no positions lacks debug info.
+                    if locations.iter().any(|location| location.function.is_some()) {
+                        without_positions.push(module_id);
+                    } else {
+                        eprintln!(
+                            "module {} has no symbol catalog, so it has no LCOV record",
+                            sanitize(&module_id)
+                        );
+                    }
+                }
             }
-            next = modules.try_next().await?;
-            continue;
-        }
-        let module = Module::new(locations, &labels);
-        if output == Output::Json {
-            write_module_json(&module, rollup)?;
-        } else {
-            let depth = match rollup {
-                CoverageRollup::File => Depth::Files,
-                CoverageRollup::Function => Depth::Functions,
-                CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
-            };
-            if !first_module {
-                outln!()?;
+            Output::Json => write_module_json(&Module::new(locations, &labels), rollup)?,
+            Output::Text => {
+                let module = Module::new(locations, &labels);
+                let depth = match rollup {
+                    CoverageRollup::File => Depth::Files,
+                    CoverageRollup::Function => Depth::Functions,
+                    CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
+                };
+                if !first_module {
+                    outln!()?;
+                }
+                outln!("{}", tree::render(&module_node(&module, &depth), width))?;
+                if module
+                    .locations()
+                    .all(|location| location.begin_line.is_none())
+                {
+                    without_positions.push(module.id);
+                }
+                first_module = false;
             }
-            outln!("{}", tree::render(&module_node(&module, &depth), width))?;
-            counts = counts + module.counts();
-            if module
-                .locations()
-                .all(|location| location.begin_line.is_none())
-            {
-                without_positions.push(module.id);
-            }
-            first_module = false;
         }
         next = modules.try_next().await?;
     }

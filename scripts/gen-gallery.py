@@ -2166,6 +2166,7 @@ def properties_pass_and_fail(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
 
 
 COVERAGE_CELL = r"\d+\.\d%  \S+/\S+"
+COVERAGE_STATUS = r"^\S+ locations? · \d+\.\d% reached · run "
 
 
 def coverage_tree(rollup: str):
@@ -2182,9 +2183,7 @@ def coverage_tree(rollup: str):
         reached = re.findall(
             r"(?:\d+(?::\d+)?|-) +-?\d+ +\d+\.?\d*(?: +×\d+)?$", out, re.M
         )
-        status = re.search(
-            r"^\S+ locations? · \d+\.\d% reached · run ", sr.result.combined, re.M
-        )
+        status = re.search(COVERAGE_STATUS, sr.result.combined, re.M)
         ok = sr.result.ok and bool(modules) and bool(nodes) and bool(status)
         if rollup == "none":
             ok = ok and bool(tables) and bool(reached)
@@ -2239,9 +2238,7 @@ def coverage_lcov(sr: StoryRun, reg: Registry) -> tuple[bool, str]:
             lf and lh and int(lf[1]) == len(hits) and int(lh[1]) == hits.count("1")
         ):
             bad.append(record.splitlines()[0])
-    status = re.search(
-        r"^\S+ locations? · \d+\.\d% reached · run ", sr.result.stderr, re.M
-    )
+    status = re.search(COVERAGE_STATUS, sr.result.stderr, re.M)
     ok = sr.result.ok and bool(records) and not bad and bool(status)
     return (ok, f"{len(records)} records, {len(bad)} bad counts, status={bool(status)}")
 

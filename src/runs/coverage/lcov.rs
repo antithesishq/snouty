@@ -5,8 +5,9 @@
 //! the run reached any code on it: a location that begins or ends on the
 //! line, or else the narrowest location that the line is inside. Locations
 //! can nest, such as a JavaScript function and the branches in it, so an
-//! unreached branch's inner lines stay unhit in a reached function. A function starts at the first line of its locations, and counts as
-//! hit when the run reached any of them. The API says only whether the run
+//! unreached branch's inner lines stay unhit in a reached function. A
+//! function starts at the first line of its locations, and counts as hit
+//! when the run reached any of them. The API says only whether the run
 //! reached a location, so each hit count is 0 or 1.
 //!
 //! A location without a file or a line has no place in LCOV, and is left
@@ -52,10 +53,13 @@ struct File {
 }
 
 /// A function's name: with the class, if any, as `Class.method`.
+///
+/// Unlike the text tree, which keeps such names apart, functions merge by
+/// this name: LCOV knows a function only by its name in the file.
 fn function_name(location: &Location, function: &str) -> String {
-    let name = match location.class.as_deref() {
-        Some(class) if !class.is_empty() => format!("{class}.{function}"),
-        _ => function.to_string(),
+    let name = match super::class(location) {
+        Some(class) => format!("{class}.{function}"),
+        None => function.to_string(),
     };
     // lcov 1.x ends a name at its first comma, and a demangled name can
     // hold one, as in `Box<dyn Fn(A, B)>`.
@@ -65,23 +69,17 @@ fn function_name(location: &Location, function: &str) -> String {
 /// Write a record for each file of a module's `locations`. Returns whether
 /// any location had a file and a line.
 pub fn write_module(out: &mut impl Write, locations: &[Location]) -> io::Result<bool> {
+    let line_number = |line: Option<i64>| line.and_then(|line| u32::try_from(line).ok());
     let mut files: BTreeMap<&str, File> = BTreeMap::new();
     for location in locations {
         let Some(file) = location.file.as_deref() else {
             continue;
         };
         // DWARF gives line 0 to code that has no source line.
-        let Some(begin) = location
-            .begin_line
-            .and_then(|line| u32::try_from(line).ok())
-            .filter(|&line| line > 0)
-        else {
+        let Some(begin) = line_number(location.begin_line).filter(|&line| line > 0) else {
             continue;
         };
-        let end = location
-            .end_line
-            .and_then(|line| u32::try_from(line).ok())
-            .map_or(begin, |end| end.max(begin));
+        let end = line_number(location.end_line).map_or(begin, |end| end.max(begin));
         let hit = location.first_reached.is_some();
         let span = end - begin;
         let file = files.entry(file).or_default();
@@ -223,10 +221,6 @@ mod tests {
                 json!({"address": "2", "file": "a.py", "function": "A.b", "begin_line": 2}),
                 false,
             ),
-            location(
-                json!({"address": "3", "file": "a.py", "function": "c\nSF:x", "begin_line": 0}),
-                true,
-            ),
         ]);
         assert!(out.contains("FN:1,A.b\nFNDA:1,A.b\nFNF:1\n"));
     }
@@ -249,6 +243,10 @@ mod tests {
             ),
             location(
                 json!({"address": "2", "file": "a.rs", "function": "f"}),
+                true,
+            ),
+            location(
+                json!({"address": "3", "file": "a.rs", "function": "f", "begin_line": 0}),
                 true,
             ),
         ]);

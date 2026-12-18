@@ -407,9 +407,7 @@ fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
         let name = path.join(" ");
         format!("`snouty {name}` has no JSON output; run it without --json")
     } else {
-        let Some(command) = tree::find(&path) else {
-            return Ok(());
-        };
+        let command = tree::find(&path).expect("clap parsed this subcommand");
         let conflict = command.get_arguments().find(|arg| {
             leaf.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine)
                 && command
@@ -417,10 +415,10 @@ fn reject_json(matches: &clap::ArgMatches) -> Result<(), clap::Error> {
                     .iter()
                     .any(|other| other.get_id() == "json")
         });
-        match conflict {
-            Some(arg) => format!("the argument '{arg}' cannot be used with '--json'"),
-            None => return Ok(()),
-        }
+        let Some(arg) = conflict else {
+            return Ok(());
+        };
+        format!("the argument '{arg}' cannot be used with '--json'")
     };
     let mut root = command();
     root.build();

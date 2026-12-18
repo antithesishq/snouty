@@ -29,7 +29,11 @@ fn rows(settings: &Settings, features: &[Feature]) -> Vec<(&'static str, Value, 
         (name, json!(text), text.unwrap_or_else(|| unset.to_owned()))
     }
 
-    let max_file_size = settings.api_cache_max_file_size();
+    fn size_row(name: &'static str, size: u64) -> (&'static str, Value, String) {
+        let text = bytesize::ByteSize(size).display().iec().to_string();
+        (name, json!(size), text)
+    }
+
     let mut rows = vec![
         text_row("tenant", settings.tenant(), NOT_SET),
         text_row("registry", settings.registry().map(Tagged::value), NOT_SET),
@@ -41,14 +45,11 @@ fn rows(settings: &Settings, features: &[Feature]) -> Vec<(&'static str, Value, 
             "auto-detect",
         ),
         text_row("update_channel", Some(settings.update_channel()), NOT_SET),
-        (
+        size_row(
             "api_cache_max_file_size",
-            json!(max_file_size),
-            bytesize::ByteSize(max_file_size)
-                .display()
-                .iec()
-                .to_string(),
+            settings.api_cache_max_file_size(),
         ),
+        size_row("api_cache_max_size", settings.api_cache_max_size()),
     ];
     if !features.is_empty() {
         let ids: Vec<String> = features.iter().map(Feature::to_string).collect();

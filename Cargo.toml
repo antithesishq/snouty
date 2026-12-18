@@ -44,9 +44,6 @@ default-run = "snouty"
 anstream = "1"
 base64 = "0.23"
 bytesize = "2"
-# tokio-runtime instead of the default async-std. No mmap: cacache uses it only
-# to write small entries, and it pulls in memmap2 0.5 (RUSTSEC-2026-0186).
-cacache = { version = "13", default-features = false, features = ["tokio-runtime"] }
 jiff = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
@@ -71,7 +68,7 @@ color-eyre = { version = "0.6", default-features = false }
 futures-util = "0.3"
 # Chunk type of reqwest response streams; JsonStream buffers them.
 bytes = "1"
-tokio = { version = "1", features = ["rt", "macros", "process", "time", "io-util", "io-std", "net", "signal", "sync"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "time", "io-util", "io-std", "net", "signal", "sync", "fs"] }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 serde = { version = "1", features = ["derive"] }
 # The exact-version pin keeps a crates.io build of snouty on the macro
@@ -104,7 +101,9 @@ keyring-core = "1.0.0"
 url = "2.5.8"
 textwrap = { version = "0.16.2", default-features = false, features = ["unicode-width"] }
 indoc = "2.0.7"
-sha2 = "0.10"
+sha2 = "0.11"
+# Hex for sha2 0.11 digests, which no longer format as hex themselves.
+base16ct = { version = "1", features = ["alloc"] }
 # Only the crossterm backend: the default `fuzzy` filter (fuzzy-matcher) is
 # pointless for a three-entry menu, and the `macros`/`one-liners` sugar is unused.
 inquire = { version = "0.9", default-features = false, features = ["crossterm"] }
@@ -112,6 +111,8 @@ inquire = { version = "0.9", default-features = false, features = ["crossterm"] 
 askama = { version = "0.16.1", default-features = false, features = ["config", "derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 gix = { version = "0.91", default-features = false, features = ["sha1"] }
+# Random names for the body files of the API cache.
+uuid = { version = "1", features = ["v4"] }
 
 # See the global_allocator in main.rs.
 [target.'cfg(target_env = "musl")'.dependencies]

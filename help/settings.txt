@@ -15,8 +15,9 @@ A settings file is TOML. Each setting is a top-level key. Each setting also has 
   container_engine         SNOUTY_CONTAINER_ENGINE
   update_channel           SNOUTY_UPDATE_CHANNEL
   api_cache_max_file_size  SNOUTY_API_CACHE_MAX_FILE_SIZE
+  api_cache_max_size       SNOUTY_API_CACHE_MAX_SIZE
 
-Each value is a TOML string. `tenant` is the name of your Antithesis tenant, such as acme. `base_url` is the API URL, by default `https://TENANT.antithesis.com`. `registry` is the container registry that snouty pushes your images to: a host, optionally with a port and a path. `https_proxy` is the URL of a proxy for snouty to use. `container_engine` is docker or podman; when it is not set, snouty uses the engine that it finds, podman first. `update_channel` is stable, the default, or unstable. `api_cache_max_file_size` is a size such as "100 MiB", the default. snouty ignores a key that it does not know. For example:
+Each value is a TOML string. `tenant` is the name of your Antithesis tenant, such as acme. `base_url` is the API URL, by default `https://TENANT.antithesis.com`. `registry` is the container registry that snouty pushes your images to: a host, optionally with a port and a path. `https_proxy` is the URL of a proxy for snouty to use. `container_engine` is docker or podman; when it is not set, snouty uses the engine that it finds, podman first. `update_channel` is stable, the default, or unstable. `api_cache_max_size` is the most disk space that the API response cache uses, a size such as "1 GiB", the default. When the cache is full, snouty deletes the oldest responses. "0" disables the cache. `api_cache_max_file_size` is the largest response that snouty caches, at most `api_cache_max_size`, by default "100 MiB" or `api_cache_max_size` when that is smaller. snouty ignores a key that it does not know. For example:
 
   tenant = "acme"
   registry = "registry.example.com/acme/images"

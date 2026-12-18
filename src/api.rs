@@ -728,8 +728,7 @@ async fn execute_with_retry(
 /// Where API responses are cached (see [`crate::api_cache`]).
 #[derive(Debug)]
 pub(crate) enum ResponseCache {
-    /// `$XDG_RUNTIME_DIR/snouty/api-cache-v4`, falling back to a per-user
-    /// directory under the system temp dir — the default for every command.
+    /// [`api_cache::default_dir`], the default for every command.
     Default,
     /// No response cache: every request reaches the server.
     Disabled,
@@ -881,6 +880,9 @@ impl AntithesisApi {
 
         let http = HttpClient::new(settings, verbose)?;
         let cache_dir = match cache {
+            // A maximum size of 0 disables the cache: do not create its
+            // directory.
+            ResponseCache::Default if settings.api_cache_max_file_size() == 0 => None,
             ResponseCache::Default => api_cache::default_dir(),
             ResponseCache::Disabled => None,
             #[cfg(test)]
@@ -889,6 +891,7 @@ impl AntithesisApi {
         let cache = ApiCache::new(
             cache_dir,
             settings.api_cache_max_file_size(),
+            settings.api_cache_max_size(),
             base_url.clone(),
             verbose,
         );

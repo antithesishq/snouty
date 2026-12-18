@@ -541,37 +541,52 @@ impl Store {
         let grace_start = SystemTime::now() - TMP_GRACE;
         for dir in ["tmp", "data"] {
             for entry in fs::read_dir(self.dir.join(dir))? {
-                let entry = entry?;
-                if dir == "tmp" {
-                    match entry.metadata().and_then(|meta| meta.modified()) {
-                        Ok(modified) if modified > grace_start => continue,
-                        Ok(_) => {}
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                        Err(err) => return Err(err.into()),
-                    }
-                }
-                let file = match File::open(entry.path()) {
-                    Ok(file) => file,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(err.into()),
-                };
-                match file.try_lock() {
-                    Ok(()) => {}
-                    Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(err)) => return Err(err.into()),
-                }
-                // Under the lock, the file's writer has committed or has
-                // abandoned the write.
-                let id = entry.file_name().to_string_lossy().into_owned();
-                let named: bool = self.conn().query_row(
-                    "SELECT EXISTS (SELECT 1 FROM entries WHERE file = ?1)",
-                    [id],
-                    |row| row.get(0),
-                )?;
-                if !named {
-                    remove_body_file(&entry.path());
+                let path = entry?.path();
+                let grace_start = (dir == "tmp").then_some(grace_start);
+                // A file that cannot be swept stays for a later trim, and
+                // does not stop the sweep.
+                if let Err(err) = self.sweep(&path, grace_start) {
+                    debug!("cannot sweep {}: {err}", path.display());
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Deletes the body file at `path` if no entry names it and no live
+    /// writer holds it, and, with `grace_start`, if it was last modified
+    /// before then.
+    fn sweep(&self, path: &Path, grace_start: Option<SystemTime>) -> Result<()> {
+        if let Some(grace_start) = grace_start {
+            match fs::metadata(path).and_then(|meta| meta.modified()) {
+                Ok(modified) if modified > grace_start => return Ok(()),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(err.into()),
+            }
+        }
+        // Write access, because NFS emulates flock with POSIX locks, and an
+        // exclusive POSIX lock needs it.
+        let file = match File::options().write(true).open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(err)) => return Err(err.into()),
+        }
+        // Under the lock, the file's writer has committed or has abandoned
+        // the write.
+        let id = path.file_name().unwrap_or_default().to_string_lossy();
+        let named: bool = self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE file = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !named {
+            remove_body_file(path);
         }
         Ok(())
     }
@@ -1578,6 +1593,21 @@ mod tests {
         trim(&cache);
         assert_eq!(files(&cache, "tmp"), BTreeSet::from(["young".to_owned()]));
         assert_eq!(files(&cache, "data"), referenced_files(&cache));
+    }
+
+    /// A file that trim cannot lock, here one it cannot open for writing,
+    /// stays, and trim still sweeps the files after it.
+    #[test]
+    fn trim_skips_a_file_it_cannot_lock() {
+        let tmp = TempDir::new().unwrap();
+        let cache = open_cache(tmp.path(), 100);
+        let data = cache.dir.join("data");
+        let stuck = data.join("stuck");
+        fs::write(&stuck, b"x").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::write(data.join("dead"), b"x").unwrap();
+        trim(&cache);
+        assert_eq!(files(&cache, "data"), BTreeSet::from(["stuck".to_owned()]));
     }
 
     /// One connection, checked against a model: the entries in write

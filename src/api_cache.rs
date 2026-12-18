@@ -619,7 +619,7 @@ pub struct ApiCache {
 
 impl ApiCache {
     /// A cache in `dir`, or a disabled one when `dir` is `None` or cannot
-    /// be opened.
+    /// be opened, or when `max_file_size` is 0, which caches nothing.
     pub fn new(
         dir: Option<PathBuf>,
         max_file_size: u64,
@@ -627,6 +627,7 @@ impl ApiCache {
         base_url: String,
         verbose: bool,
     ) -> Self {
+        let dir = dir.filter(|_| max_file_size > 0);
         let store = dir.and_then(|dir| match Store::open(&dir, max_file_size) {
             Ok(store) => Some(Arc::new(store)),
             Err(err) => {
@@ -1223,6 +1224,25 @@ mod tests {
         assert!(cache.lookup_value::<Value>(&key).await.is_some());
         store(serde_json::json!({"run_id": "run-10"})).await;
         assert!(cache.lookup_value::<Value>(&key).await.is_none());
+    }
+
+    /// A maximum size of 0 caches nothing, so the cache does not even
+    /// create its directory.
+    #[tokio::test]
+    async fn a_cache_with_a_maximum_size_of_0_is_disabled() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("cache");
+        let cache = ApiCache::new(Some(dir.clone()), 0, 0, "http://t".to_owned(), false);
+        let key = CacheKey::new("http://t", "get_run", &("run-1"));
+        cache
+            .store_value(&key, &Tagged::new(serde_json::json!({}), HOUR))
+            .await;
+        assert!(cache.lookup_value::<Value>(&key).await.is_none());
+        assert!(matches!(
+            cache.headers_policy(&http::HeaderMap::new()),
+            CachePolicy::Uncacheable
+        ));
+        assert!(!dir.exists());
     }
 
     #[test]

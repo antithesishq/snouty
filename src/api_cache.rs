@@ -77,6 +77,7 @@ use crate::env;
 use crate::ndjson::{JsonStream, json_lines};
 use crate::settings;
 use crate::tag::Tagged;
+use crate::util::{create_private_dir, try_remove_file};
 
 mod policy;
 pub use policy::CachePolicy;
@@ -112,18 +113,6 @@ const TMP_GRACE: Duration = Duration::from_mins(10);
 /// `snouty/api-cache-v5` suffix). This exists for test harnesses, which need
 /// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
 const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
-
-/// Create `dir` and its parents, and set its mode to 0700.
-fn create_private_dir(dir: &Path) -> Result<()> {
-    settings::mkdir(dir, true, 0o700)?;
-    // mkdir sets the mode only on a directory that it creates.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
 
 /// The default cache directory: `$SNOUTY_API_CACHE_DIR` if set, else
 /// `snouty/api-cache-v5` under `XDG_CACHE_HOME` (see
@@ -232,18 +221,8 @@ const SCHEMA: &str = "
     );
 ";
 
-/// Removes a body file that no row names. An error leaves an orphan, which
-/// [`Store::trim`] removes later.
-fn remove_body_file(path: &Path) {
-    if let Err(err) = fs::remove_file(path)
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        debug!("cannot remove {}: {err}", path.display());
-    }
-}
-
 /// The body of a cache entry.
-enum Body {
+enum CacheBody {
     Inline(Vec<u8>),
     /// An open file, which stays readable when the entry is evicted.
     File(File),
@@ -313,7 +292,7 @@ struct SpillGuard {
 impl SpillGuard {
     /// Deletes the file of a row that did not commit.
     fn rollback(self) {
-        remove_body_file(&self.path);
+        try_remove_file(&self.path);
     }
 }
 
@@ -386,7 +365,7 @@ impl Writer {
                 // committed.
                 drop(guard);
                 if let Some(id) = replaced {
-                    remove_body_file(&self.store.data_path(&id));
+                    try_remove_file(&self.store.data_path(&id));
                 }
                 Ok(size)
             }
@@ -444,7 +423,7 @@ impl Store {
 
     /// The body and expiry of `key`, or `None` when it is absent or expires
     /// at or before `now`.
-    fn get(&self, key: &str, now: u64) -> Result<Option<(Body, u64)>> {
+    fn get(&self, key: &str, now: u64) -> Result<Option<(CacheBody, u64)>> {
         let row: Option<(i64, Option<Vec<u8>>, Option<String>)> = self
             .conn()
             .query_row(
@@ -458,9 +437,9 @@ impl Store {
             return Ok(None);
         };
         let body = match (inline_body, file) {
-            (Some(body), _) => Body::Inline(body),
+            (Some(body), _) => CacheBody::Inline(body),
             (None, Some(id)) => match File::open(self.data_path(&id)) {
-                Ok(file) => Body::File(file),
+                Ok(file) => CacheBody::File(file),
                 // Evicted after the query.
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(err) => return Err(err.into()),
@@ -520,14 +499,14 @@ impl Store {
             )
             .optional()?;
         if let Some(Some(id)) = file {
-            remove_body_file(&self.data_path(&id));
+            try_remove_file(&self.data_path(&id));
         }
         Ok(())
     }
 
     /// The body of `key` and the time it has left, or `None` when it is
     /// absent, expired, or unreadable. An unreadable entry is evicted.
-    fn lookup(&self, key: &CacheKey, clock: &dyn Clock) -> Option<(Body, Duration)> {
+    fn lookup(&self, key: &CacheKey, clock: &dyn Clock) -> Option<(CacheBody, Duration)> {
         match self.get(&key.key, clock.now().as_secs()) {
             Ok(entry) => {
                 let (body, expiry) = entry?;
@@ -614,7 +593,7 @@ impl Store {
             |row| row.get(0),
         )?;
         if !named {
-            remove_body_file(path);
+            try_remove_file(path);
         }
         Ok(())
     }
@@ -758,8 +737,8 @@ impl ApiCache {
         let store = self.store.as_deref()?;
         let (body, remaining) = store.lookup(key, &*self.clock)?;
         let bytes = match body {
-            Body::Inline(bytes) => bytes,
-            Body::File(file) => {
+            CacheBody::Inline(bytes) => bytes,
+            CacheBody::File(file) => {
                 let mut bytes = Vec::new();
                 let read = tokio::fs::File::from_std(file)
                     .read_to_end(&mut bytes)
@@ -816,10 +795,10 @@ impl ApiCache {
         let (body, remaining) = self.store.as_deref()?.lookup(key, &*self.clock)?;
         self.note_hit(key);
         let stream = match body {
-            Body::Inline(bytes) => json_lines(futures_util::stream::once(async {
+            CacheBody::Inline(bytes) => json_lines(futures_util::stream::once(async {
                 Ok::<_, io::Error>(bytes::Bytes::from(bytes))
             })),
-            Body::File(file) => json_lines(tokio_util::io::ReaderStream::new(
+            CacheBody::File(file) => json_lines(tokio_util::io::ReaderStream::new(
                 tokio::fs::File::from_std(file),
             )),
         };
@@ -1296,8 +1275,8 @@ mod tests {
 
     fn read(cache: &Arc<Store>, key: &str) -> Option<Vec<u8>> {
         match cache.get(key, now()).unwrap()?.0 {
-            Body::Inline(bytes) => Some(bytes),
-            Body::File(mut file) => {
+            CacheBody::Inline(bytes) => Some(bytes),
+            CacheBody::File(mut file) => {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).unwrap();
                 Some(bytes)
@@ -1399,11 +1378,11 @@ mod tests {
         writer.commit().unwrap();
 
         assert!(
-            matches!(cache.get("small", now()).unwrap(), Some((Body::Inline(b), _)) if b == b"12345678")
+            matches!(cache.get("small", now()).unwrap(), Some((CacheBody::Inline(b), _)) if b == b"12345678")
         );
         assert!(matches!(
             cache.get("large", now()).unwrap(),
-            Some((Body::File(_), _))
+            Some((CacheBody::File(_), _))
         ));
         assert_eq!(read(&cache, "large").unwrap(), b"123456789");
         assert_eq!(read(&cache, "missing"), None);
@@ -1506,7 +1485,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cache = open_cache(tmp.path(), 100);
         put(&cache, "k", b"a large body");
-        let Some((Body::File(mut file), _)) = cache.get("k", now()).unwrap() else {
+        let Some((CacheBody::File(mut file), _)) = cache.get("k", now()).unwrap() else {
             panic!("expected a file body");
         };
         cache.remove("k").unwrap();

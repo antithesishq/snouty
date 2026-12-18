@@ -525,6 +525,30 @@ impl Store {
         Ok(())
     }
 
+    /// The body of `key` and the time it has left, or `None` when it is
+    /// absent, expired, or unreadable. An unreadable entry is evicted.
+    fn lookup(&self, key: &CacheKey, clock: &dyn Clock) -> Option<(Body, Duration)> {
+        match self.get(&key.key, clock.now().as_secs()) {
+            Ok(entry) => {
+                let (body, expiry) = entry?;
+                Some((body, clock.remaining(expiry)?))
+            }
+            Err(err) => {
+                warn!("API cache read failed for {key}, bypassing cache: {err}");
+                self.evict(key);
+                None
+            }
+        }
+    }
+
+    /// Deletes the entry for `key`, so that a broken entry does not stay on
+    /// disk.
+    fn evict(&self, key: &CacheKey) {
+        if let Err(err) = self.remove(&key.key) {
+            warn!("API cache eviction failed for {key}: {err}");
+        }
+    }
+
     /// Deletes the entries that expire at or before `now`, then the oldest
     /// entries until the bodies total at most `max_size`. Then deletes the
     /// files in `tmp/` and `data/` that no entry names and no live writer
@@ -593,13 +617,6 @@ impl Store {
             remove_body_file(path);
         }
         Ok(())
-    }
-}
-
-/// Evict `key` from `store`, so that a broken entry does not stay on disk.
-fn evict(store: &Store, key: &CacheKey) {
-    if let Err(err) = store.remove(&key.key) {
-        warn!("API cache eviction failed for {key}: {err}");
     }
 }
 
@@ -726,21 +743,6 @@ impl ApiCache {
         }
     }
 
-    /// The body and remaining lifetime of the entry under `key`, or `None`
-    /// when there is none or it has expired. An unusable entry is evicted.
-    fn fresh_entry(&self, key: &CacheKey) -> Option<(&Store, Body, Duration)> {
-        let store = self.store.as_deref()?;
-        match store.get(&key.key, self.clock.now().as_secs()) {
-            Ok(Some((body, expiry))) => Some((store, body, self.clock.remaining(expiry)?)),
-            Ok(None) => None,
-            Err(err) => {
-                warn!("API cache read failed for {key}, bypassing cache: {err}");
-                evict(store, key);
-                None
-            }
-        }
-    }
-
     /// A writer for the entry under `key` that expires after `lifetime`.
     fn writer(&self, key: &CacheKey, lifetime: Duration) -> Option<Writer> {
         let store = self.store.as_ref()?;
@@ -753,7 +755,8 @@ impl ApiCache {
         &self,
         key: &CacheKey,
     ) -> Option<Tagged<T, CachePolicy>> {
-        let (store, body, remaining) = self.fresh_entry(key)?;
+        let store = self.store.as_deref()?;
+        let (body, remaining) = store.lookup(key, &*self.clock)?;
         let bytes = match body {
             Body::Inline(bytes) => bytes,
             Body::File(file) => {
@@ -763,7 +766,7 @@ impl ApiCache {
                     .await;
                 if let Err(err) = read {
                     warn!("API cache read failed for {key}, bypassing cache: {err}");
-                    evict(store, key);
+                    store.evict(key);
                     return None;
                 }
                 bytes
@@ -776,7 +779,7 @@ impl ApiCache {
             }
             Err(err) => {
                 warn!("API cache entry for {key} does not parse, evicting: {err}");
-                evict(store, key);
+                store.evict(key);
                 None
             }
         }
@@ -810,7 +813,7 @@ impl ApiCache {
     /// exist, has expired, or is unusable at open. The entry streams from
     /// disk; a read failure after open fails the replayed stream.
     pub fn lookup_stream(&self, key: &CacheKey) -> Option<Tagged<JsonStream, CachePolicy>> {
-        let (_, body, remaining) = self.fresh_entry(key)?;
+        let (body, remaining) = self.store.as_deref()?.lookup(key, &*self.clock)?;
         self.note_hit(key);
         let stream = match body {
             Body::Inline(bytes) => json_lines(futures_util::stream::once(async {

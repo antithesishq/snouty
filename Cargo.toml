@@ -102,6 +102,8 @@ url = "2.5.8"
 textwrap = { version = "0.16.2", default-features = false, features = ["unicode-width"] }
 indoc = "2.0.7"
 sha2 = "0.11"
+# Hex for sha2 0.11 digests, which no longer format as hex themselves.
+base16ct = { version = "1", features = ["alloc"] }
 # Only the crossterm backend: the default `fuzzy` filter (fuzzy-matcher) is
 # pointless for a three-entry menu, and the `macros`/`one-liners` sugar is unused.
 inquire = { version = "0.9", default-features = false, features = ["crossterm"] }

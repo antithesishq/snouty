@@ -133,7 +133,8 @@ tools! {
     RunsLogs => "runs_logs", Reads, hidden: [], required: [];
     RunsSearch => "runs_search", Reads, hidden: ["follow"], required: [];
     RunsUsage => "runs_usage", Reads, hidden: [], required: [];
-    RunsCoverage => "runs_coverage", Reads, hidden: [], required: [];
+    // An LCOV tracefile is a file for coverage tools, not output to read.
+    RunsCoverage => "runs_coverage", Reads, hidden: ["lcov"], required: [];
     RunsModules => "runs_modules", Reads, hidden: [], required: [];
     // With no script, `runs exec` reads it from stdin, and a child's stdin is
     // null.

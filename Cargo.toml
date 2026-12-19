@@ -111,6 +111,7 @@ inquire = { version = "0.9", default-features = false, features = ["crossterm"] 
 askama = { version = "0.16.1", default-features = false, features = ["config", "derive", "std"] }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 gix = { version = "0.91", default-features = false, features = ["sha1"] }
+lcov = "0.8.2"
 # Random names for the body files of the API cache.
 uuid = { version = "1", features = ["v4"] }
 

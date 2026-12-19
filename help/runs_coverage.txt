@@ -14,9 +14,16 @@ VTIME prints whole. A status line under the output counts the locations, and giv
 
 With {{ t("--json")? }}, each module prints as one JSON object on its own line, nested like the text down to {{ t("--rollup")? }}: the module's `module_id`, `module_name`, `language`, `reached` and `total`, then `files`, each with its `classes`, each with its `functions`. A class is its full name, or null for free functions. A function is its name, or null for the locations of a module that has no catalog, and has the `first_reached` moment of its earliest location, and with `none` its `locations`, each with its `address`, its position and its `first_reached`, with the vtime as a JSON number. The counts are exact.
 
+{% if cli %}
+With {{ t("--lcov")? }}, the output is an LCOV tracefile, for tools such as `genhtml`, an editor's coverage view, or a coverage service. It has a record for each source file, with its functions and lines. A line is hit when the run reached a location on it, and a function when the run reached any of its locations. Each hit count is 1 or 0. The paths are as the build recorded them, so map them to your checkout with the tool, such as `genhtml --substitute`. A module with no source positions has no record, and a note on stderr names it.
+{% endif %}
+
 While the run is in progress, the output is the coverage up to now, which is empty until the run first reaches a location.
 
 Examples:
   {{ t("snouty runs coverage <run_id>")? }}
   {{ t("snouty runs coverage <run_id> --rollup function --module <module_id>")? }}
   {{ t("snouty runs coverage <run_id> --rollup none --module <module_id>")? }}
+{%- if cli %}
+  {{ t("snouty runs coverage <run_id> --lcov")? }} > coverage.info
+{%- endif %}

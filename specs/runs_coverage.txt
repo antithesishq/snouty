@@ -10,7 +10,10 @@ snouty --json runs list --status completed --limit 100
 [!staging] env_from_json_find run_id launcher!=debugging -- --json runs modules $R_run_id -- num_locations<=5000
 [staging] env_from_json_find run_id launcher=basic_test -- --json runs modules $R_run_id -- num_locations<=5000
 snouty --json runs modules $R_run_id
-env_from_json_find module_id num_locations<=5000 -- --json runs coverage $R_run_id --module $R_module_id -- reached>=1
+# A module built without debug info lists one file, with no name, so its tree
+# has no file rows. The mock's modules all list one file.
+[!staging] env_from_json_find module_id num_locations<=5000 -- --json runs coverage $R_run_id --module $R_module_id -- reached>=1
+[staging] env_from_json_find module_id num_locations<=5000 num_files>=2 -- --json runs coverage $R_run_id --module $R_module_id -- reached>=1
 snouty runs coverage $R_run_id --module $R_module_id
 stdout '^ *\d+\.\d%  \S+/\S+ +module \S+'
 stdout '^ *\d+\.\d%  \S+/\S+ +[┣┗]━━ \S'
@@ -19,6 +22,8 @@ snouty runs coverage $R_run_id --module $R_module_id --rollup none
 stdout '    LOCATION +INPUT_HASH +VTIME$'
 snouty --json runs coverage $R_run_id --module $R_module_id --rollup function
 stdout '^\{"module_id":.*"files":\[\{"file":.*"classes":\[\{"class":.*"functions":\['
+snouty runs coverage $R_run_id --module $R_module_id --lcov
+stderr '^\S+ locations? · \d+\.\d% reached · run '
 
 # The rest of this file checks mock data.
 [staging] skip
@@ -104,6 +109,30 @@ stderr '^module 5d1e0b0e4c3f2a1b has no source positions: it was built without d
 snouty --json runs coverage run-3 --rollup none
 stdout -count=7 '"address":'
 ! stderr 'source positions'
+
+# --lcov reads only the locations, and writes a record for each file: its
+# functions, with the class if any, then its lines.
+snouty --verbose runs coverage run-1 --lcov
+stderr '^> GET .*/api/v0/runs/run-1/coverage/locations$'
+! stderr '/modules'
+stdout -count=3 '^end_of_record$'
+stdout '^SF:src/main\.rs\nFN:7,<rusthello::Spinner>::spin\nFN:13,rusthello::main\n'
+stdout '^FNDA:1,rusthello::main$'
+stdout '^DA:9,0$'
+stdout '^DA:4,1\nLF:1\nLH:1$'
+stdout '^FN:17,Worker\.Spin$'
+stderr '^6 locations · 66\.7% reached · run completed$'
+
+# --lcov writes no record of a module without source positions.
+snouty runs coverage run-3 --lcov
+! stdout .
+stderr '^module 5d1e0b0e4c3f2a1b has no source positions'
+
+# --lcov is its own output mode, without --json or --rollup.
+! snouty --json runs coverage run-1 --lcov
+stderr '--lcov.* cannot be used with .*--json'
+! snouty runs coverage run-1 --lcov --rollup none
+stderr '--lcov.* cannot be used with .*--rollup'
 
 # A Stream_Error line fails the command.
 ! snouty --json runs coverage run-stream-error

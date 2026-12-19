@@ -3,7 +3,8 @@
 //!
 //! The locations arrive as NDJSON, by module. Each module becomes a
 //! [`Module`] tree, then prints as text through [`tree::render`] or as one
-//! JSON line, before the next module is read.
+//! JSON line, before the next module is read. With `--lcov`, each module
+//! prints as LCOV through [`lcov::write_module`] instead.
 //!
 //! A location can lack a file, a class or a function. At each level, the
 //! locations with no name there form one group with a `None` name. The JSON
@@ -11,6 +12,8 @@
 //! `(no class)` or `(no function)`. The text skips the file or class level
 //! when the unnamed group is the only one at that level, so that its children
 //! take its place.
+
+mod lcov;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Write};
@@ -151,6 +154,11 @@ fn split_class(class: Option<String>, function: String) -> (Option<String>, Stri
     (Some(class.to_string()), function)
 }
 
+/// The class of a location's function. An empty class is none.
+pub fn class(location: &Location) -> Option<&str> {
+    location.class.as_deref().filter(|class| !class.is_empty())
+}
+
 fn none_last(value: Option<i64>) -> (bool, Option<i64>) {
     (value.is_none(), value)
 }
@@ -243,7 +251,7 @@ impl File {
         for location in locations {
             functions
                 .entry((
-                    location.class.clone().filter(|class| !class.is_empty()),
+                    class(&location).map(str::to_string),
                     location.function.clone(),
                 ))
                 .or_default()
@@ -694,6 +702,15 @@ async fn module_labels(api: &AntithesisApi, run_id: &str) -> HashMap<String, Cov
         })
 }
 
+/// The output mode of `runs coverage`, from the `--json` and `--lcov`
+/// flags, which conflict.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Text,
+    Json,
+    Lcov,
+}
+
 pub(super) async fn cmd_runs_coverage(
     args: RunsCoverageArgs,
     settings: &Settings,
@@ -703,7 +720,13 @@ pub(super) async fn cmd_runs_coverage(
         run_id,
         module_ids,
         rollup,
+        lcov,
     } = args;
+    let output = match (json, lcov) {
+        (_, true) => Output::Lcov,
+        (true, false) => Output::Json,
+        (false, false) => Output::Text,
+    };
     let run_id = run_id.as_str();
     api::ensure_coverage_supported(run_id)?;
     let api = &AntithesisApi::new(settings, verbose)?;
@@ -725,7 +748,12 @@ pub(super) async fn cmd_runs_coverage(
         .try_flatten()
         .and_then(|line| future::ready(parse_location(line)));
     let mut modules = pin!(by_module(locations));
-    let (labels, first) = future::join(module_labels(api, run_id), modules.try_next()).await;
+    // LCOV has no module names.
+    let (labels, first) = if output == Output::Lcov {
+        (HashMap::new(), modules.try_next().await)
+    } else {
+        future::join(module_labels(api, run_id), modules.try_next()).await
+    };
 
     let width = terminal_width();
     let mut counts = Counts::default();
@@ -733,33 +761,52 @@ pub(super) async fn cmd_runs_coverage(
     let mut first_module = true;
     let mut next = first?;
     while let Some(locations) = next {
-        let module = Module::new(locations, &labels);
-        if json {
-            write_module_json(&module, rollup)?;
-        } else {
-            let depth = match rollup {
-                CoverageRollup::File => Depth::Files,
-                CoverageRollup::Function => Depth::Functions,
-                CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
-            };
-            if first_module {
-                outln!("{}", truncate_str(&header(rollup), width, "…"))?;
-            } else {
-                outln!()?;
+        counts = counts + Counts::of(&locations);
+        match output {
+            Output::Lcov => {
+                let mut out = BufWriter::new(crate::stdio::stdout().lock());
+                let placed = lcov::write_module(&mut out, &locations)?;
+                out.flush()?;
+                if !placed {
+                    let module_id = locations[0].module_id.clone();
+                    // The catalog names the functions, so a module with
+                    // names but no positions lacks debug info.
+                    if locations.iter().any(|location| location.function.is_some()) {
+                        without_positions.push(module_id);
+                    } else {
+                        eprintln!(
+                            "module {} has no symbol catalog, so it has no LCOV record",
+                            sanitize(&module_id)
+                        );
+                    }
+                }
             }
-            outln!("{}", tree::render(&module_node(&module, &depth), width))?;
-            counts = counts + module.counts();
-            if module
-                .locations()
-                .all(|location| location.begin_line.is_none())
-            {
-                without_positions.push(module.id);
+            Output::Json => write_module_json(&Module::new(locations, &labels), rollup)?,
+            Output::Text => {
+                let module = Module::new(locations, &labels);
+                let depth = match rollup {
+                    CoverageRollup::File => Depth::Files,
+                    CoverageRollup::Function => Depth::Functions,
+                    CoverageRollup::None => Depth::Locations(LocationTable::new(&module)),
+                };
+                if first_module {
+                    outln!("{}", truncate_str(&header(rollup), width, "…"))?;
+                } else {
+                    outln!()?;
+                }
+                outln!("{}", tree::render(&module_node(&module, &depth), width))?;
+                if module
+                    .locations()
+                    .all(|location| location.begin_line.is_none())
+                {
+                    without_positions.push(module.id);
+                }
+                first_module = false;
             }
-            first_module = false;
         }
         next = modules.try_next().await?;
     }
-    if json {
+    if output == Output::Json {
         return Ok(());
     }
 

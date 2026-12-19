@@ -471,9 +471,9 @@ mod tests {
     /// the final segment fits here.
     #[test]
     fn truncate_path_measures_escape_sequences_as_the_whole_value_does() {
-        let path = format!("00/{}\x1b0:000", "0".repeat(34));
+        let path = format!("00/{}\x1b0.000", "0".repeat(34));
         let out = truncate_path(&path, VALUE_TRUNCATE_WIDTH);
-        assert_eq!(out, format!("…/{}\x1b0:000", "0".repeat(34)));
+        assert_eq!(out, format!("…/{}\x1b0.000", "0".repeat(34)));
     }
 
     /// An escape sequence makes the width of a suffix not monotonic in its

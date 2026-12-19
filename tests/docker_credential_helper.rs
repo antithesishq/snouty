@@ -754,6 +754,7 @@ fi
         let output = std::process::Command::new(SNOUTY)
             .current_dir(&work)
             .env_clear()
+            .envs(support::ca_env())
             .env("PATH", path)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &xdg_config)

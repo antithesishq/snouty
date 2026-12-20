@@ -1,0 +1,6 @@
+Print the latest version of the Antithesis plugin
+
+The latest version is the release that GitHub marks as the latest, which is never a pre-release.
+
+Examples:
+  {{ t("snouty plugin version")? }}

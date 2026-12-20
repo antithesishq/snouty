@@ -65,8 +65,8 @@ use color_eyre::Result;
 use futures_util::StreamExt;
 use log::{debug, warn};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -599,6 +599,13 @@ impl Store {
     }
 }
 
+/// A cached value with the `ETag` of the response that it came from.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct ETagged<T> {
+    pub value: T,
+    pub etag: String,
+}
+
 /// The API response cache. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct ApiCache {
@@ -789,19 +796,17 @@ impl ApiCache {
         }
     }
 
-    /// The value that [`Self::store_etag`] cached under `key`, and its
+    /// The value that [`Self::store_etag`] cached under `key`, with its
     /// `ETag`, to revalidate with `If-None-Match`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "snouty plugin uses it"))]
-    pub async fn lookup_etag<T: DeserializeOwned>(&self, key: &CacheKey) -> Option<(T, String)> {
+    pub async fn lookup_etag<T: DeserializeOwned>(&self, key: &CacheKey) -> Option<ETagged<T>> {
         self.lookup_value(key).await.map(Tagged::untag)
     }
 
-    /// Store `value` under `key` with the response's `ETag`. The entry does
+    /// Store a value under `key` with the response's `ETag`. The entry does
     /// not expire: the caller revalidates it on each use.
-    #[cfg_attr(not(test), expect(dead_code, reason = "snouty plugin uses it"))]
-    pub async fn store_etag<T: Serialize>(&self, key: &CacheKey, value: &T, etag: &str) {
-        let tagged = Tagged::new((value, etag), CachePolicy::IMMUTABLE);
-        self.store_value(key, &tagged).await;
+    pub async fn store_etag<T: Serialize>(&self, key: &CacheKey, value: &ETagged<T>) {
+        self.store_value(key, &Tagged::new(value, CachePolicy::IMMUTABLE))
+            .await;
     }
 
     /// Replay the stream cached under `key`, or `None` if the key doesn't
@@ -1034,19 +1039,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_etag_is_stored_with_its_value() {
-        let dir = TempDir::new().unwrap();
-        let cache = test_cache(&dir);
-        let key = CacheKey::new("http://t", "get_release", &());
-
-        cache.store_etag(&key, &2, "\"v2\"").await;
-        assert_eq!(
-            cache.lookup_etag::<u32>(&key).await,
-            Some((2, "\"v2\"".to_owned()))
-        );
-    }
-
     // An Uncacheable tag makes the store a no-op: the cache itself honors
     // the handler's verdict.
     #[tokio::test]
@@ -1103,6 +1095,22 @@ mod tests {
         fn now(&self) -> Duration {
             Duration::from_secs(self.0.load(Ordering::Relaxed))
         }
+    }
+
+    #[tokio::test]
+    async fn a_value_with_an_etag_does_not_expire() {
+        let dir = TempDir::new().unwrap();
+        let clock = TestClock::default();
+        let cache = clock.cache(&dir);
+        let key = CacheKey::new("http://t", "get_release", &());
+        let tagged = ETagged {
+            value: 2,
+            etag: "\"v2\"".to_owned(),
+        };
+
+        cache.store_etag(&key, &tagged).await;
+        clock.advance(Duration::from_hours(100 * 365 * 24));
+        assert_eq!(cache.lookup_etag(&key).await, Some(tagged));
     }
 
     #[tokio::test]

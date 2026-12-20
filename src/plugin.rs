@@ -30,12 +30,6 @@ use crate::render::OutputOptions;
 use crate::settings::Settings;
 use crate::user_agent::user_agent;
 
-const REPO: &str = "repos/antithesishq/antithesis-plugin";
-const TARBALL: &str = "antithesis-plugin.tar.gz";
-/// The subdirectory of `--target` that holds the plugin.
-const DIR: &str = "antithesis";
-const FORCE: &str = "re-run with --force to replace it anyway";
-
 #[derive(Serialize, Deserialize)]
 struct Release {
     tag_name: String,
@@ -89,7 +83,10 @@ impl GitHub {
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
-        let request = self.http.get(format!("{}/{REPO}/{path}", self.api));
+        let request = self.http.get(format!(
+            "{}/repos/antithesishq/antithesis-plugin/{path}",
+            self.api
+        ));
         match &self.token {
             Some(token) => request.bearer_auth(token),
             None => request,
@@ -144,8 +141,13 @@ impl GitHub {
         let asset = release
             .assets
             .iter()
-            .find(|asset| asset.name == TARBALL)
-            .ok_or_else(|| user_error(format!("release {} has no {TARBALL}", release.tag_name)))?;
+            .find(|asset| asset.name == "antithesis-plugin.tar.gz")
+            .ok_or_else(|| {
+                user_error(format!(
+                    "release {} has no antithesis-plugin.tar.gz",
+                    release.tag_name
+                ))
+            })?;
         let tarball = self
             .get(&format!("releases/assets/{}", asset.id))
             .header(ACCEPT, "application/octet-stream")
@@ -157,12 +159,15 @@ impl GitHub {
         let mut files = BTreeMap::new();
         for entry in tar::Archive::new(GzDecoder::new(&*tarball)).entries()? {
             let mut entry = entry?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
             let path = entry.path()?.into_owned();
             if !path
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)))
             {
-                return Err(eyre!("{TARBALL} has the path {}", path.display()));
+                return Err(eyre!("the plugin tarball has the path {}", path.display()));
             }
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
@@ -184,10 +189,8 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
             user_error(format!(
                 "{shown} is not an antithesis plugin: it has no plugin.json with a version"
             ))
-            .suggestion(FORCE)
         })?;
-    let expected = async { github.files(&github.release(&version).await?).await };
-    let mut expected = expected.await.map_err(|err| err.suggestion(FORCE))?;
+    let mut expected = github.files(&github.release(&version).await?).await?;
     let mut changes = String::new();
     for entry in walkdir::WalkDir::new(dir).min_depth(1).sort_by_file_name() {
         let entry = entry?;
@@ -214,8 +217,7 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
     }
     Err(user_error(format!(
         "{shown} differs from antithesis plugin {version}:{changes}"
-    ))
-    .suggestion(FORCE))
+    )))
 }
 
 #[derive(Serialize)]
@@ -228,9 +230,18 @@ struct Installed {
 
 /// Install the plugin in `<target>/antithesis`.
 async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> Result<Installed> {
-    let dest = args.target.join(DIR);
+    let dest = args.target.join("antithesis");
     let previous = if fs::symlink_metadata(&dest).is_ok() && !args.force {
-        Some(verify_installed(github, &dest).await?)
+        // --force skips the check, so suggest it only when the check fails,
+        // not when GitHub cannot be reached.
+        let checked = verify_installed(github, &dest).await.map_err(|err| {
+            if err.downcast_ref::<reqwest::Error>().is_some() {
+                err
+            } else {
+                err.suggestion("re-run with --force to replace it anyway")
+            }
+        });
+        Some(checked?)
     } else {
         None
     };
@@ -336,6 +347,11 @@ mod tests {
         let manifest = format!(r#"{{"version": "{version}"}}"#);
         let skill = format!("# {version}\n");
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        // A directory entry, which install skips.
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(0);
+        tar.append_data(&mut header, "skills/", &[][..]).unwrap();
         for (path, bytes) in [("plugin.json", manifest), (SKILL, skill)] {
             let mut header = tar::Header::new_ustar();
             header.set_size(bytes.len() as u64);
@@ -349,12 +365,12 @@ mod tests {
     /// latest, and a cache in a new directory.
     async fn github_with(versions: &[&str]) -> (MockServer, GitHub, ApiCache, TempDir) {
         let server = MockServer::start().await;
-        let base = format!("/{REPO}/releases");
+        let base = "/repos/antithesishq/antithesis-plugin/releases";
         let mut latest = serde_json::Value::Null;
         for (id, version) in versions.iter().enumerate() {
             latest = serde_json::json!({
                 "tag_name": format!("v{version}"),
-                "assets": [{"id": id, "name": TARBALL}],
+                "assets": [{"id": id, "name": "antithesis-plugin.tar.gz"}],
             });
             Mock::given(path(format!("{base}/tags/v{version}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(&latest))
@@ -401,7 +417,7 @@ mod tests {
     async fn installs_updates_and_refuses_a_changed_plugin() {
         let (_server, github, cache, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
         let target = TempDir::new().unwrap();
-        let dir = target.path().join(DIR);
+        let dir = target.path().join("antithesis");
         let install = |version: Option<&str>, force| {
             let args = PluginInstallArgs {
                 target: target.path().to_owned(),

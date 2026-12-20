@@ -789,6 +789,21 @@ impl ApiCache {
         }
     }
 
+    /// The value that [`Self::store_etag`] cached under `key`, and its
+    /// `ETag`, to revalidate with `If-None-Match`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "snouty plugin uses it"))]
+    pub async fn lookup_etag<T: DeserializeOwned>(&self, key: &CacheKey) -> Option<(T, String)> {
+        self.lookup_value(key).await.map(Tagged::untag)
+    }
+
+    /// Store `value` under `key` with the response's `ETag`. The entry does
+    /// not expire: the caller revalidates it on each use.
+    #[cfg_attr(not(test), expect(dead_code, reason = "snouty plugin uses it"))]
+    pub async fn store_etag<T: Serialize>(&self, key: &CacheKey, value: &T, etag: &str) {
+        let tagged = Tagged::new((value, etag), CachePolicy::IMMUTABLE);
+        self.store_value(key, &tagged).await;
+    }
+
     /// Replay the stream cached under `key`, or `None` if the key doesn't
     /// exist, has expired, or is unusable at open. The entry streams from
     /// disk; a read failure after open fails the replayed stream.
@@ -1016,6 +1031,19 @@ mod tests {
         assert_eq!(
             cache.lookup_value::<Value>(&key).await.map(Tagged::untag),
             Some(serde_json::json!({"run_id": "run-1"}))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_etag_is_stored_with_its_value() {
+        let dir = TempDir::new().unwrap();
+        let cache = test_cache(&dir);
+        let key = CacheKey::new("http://t", "get_release", &());
+
+        cache.store_etag(&key, &2, "\"v2\"").await;
+        assert_eq!(
+            cache.lookup_etag::<u32>(&key).await,
+            Some((2, "\"v2\"".to_owned()))
         );
     }
 

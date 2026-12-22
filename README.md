@@ -1,6 +1,6 @@
 # snouty
 
-A CLI for humans and agents to use [Antithesis](https://antithesis.com).
+A command-line tool for humans and agents to use [Antithesis](https://antithesis.com).
 
 ## Quickstart
 

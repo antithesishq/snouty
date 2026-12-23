@@ -449,14 +449,7 @@ impl Store {
                 "SELECT expires_at, body, file, metadata FROM entries
                  WHERE key = ?1 AND expires_at > ?2",
                 (key, now.cast_signed()),
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<Vec<u8>>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                },
+                |row| <(i64, Option<Vec<u8>>, Option<String>, Option<String>)>::try_from(row),
             )
             .optional()?;
         let Some((expires_at, inline_body, file, metadata)) = row else {

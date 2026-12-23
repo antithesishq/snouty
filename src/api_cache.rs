@@ -85,7 +85,7 @@ pub use policy::CachePolicy;
 /// Cache directory name under snouty's cache dir. Bump the version when the
 /// on-disk format changes or admission tightens; old entries are then
 /// abandoned.
-const CACHE_DIR_NAME: &str = "api-cache-v5";
+const CACHE_DIR_NAME: &str = "api-cache-v6";
 
 /// Bodies larger than this are not cached (see
 /// [`crate::settings::Settings::api_cache_max_file_size`] to override).
@@ -110,12 +110,12 @@ const PAGE_SIZE: u32 = 16 * 1024;
 const TMP_GRACE: Duration = Duration::from_mins(10);
 
 /// Env var that overrides the cache directory outright (used as-is, no
-/// `snouty/api-cache-v5` suffix). This exists for test harnesses, which need
+/// `snouty/api-cache-v6` suffix). This exists for test harnesses, which need
 /// an isolated cache without moving the rest of `XDG_CACHE_HOME`.
 const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
 
 /// The default cache directory: `$SNOUTY_API_CACHE_DIR` if set, else
-/// `snouty/api-cache-v5` under `XDG_CACHE_HOME` (see
+/// `snouty/api-cache-v6` under `XDG_CACHE_HOME` (see
 /// [`settings::cache_dir`]), which this creates with mode 0700. `None`
 /// disables caching.
 pub fn default_dir() -> Option<PathBuf> {
@@ -210,22 +210,35 @@ impl Clock for SystemClock {
 /// The rowid orders the entries by write time: an overwrite deletes the old
 /// row and inserts a new one, and SQLite gives a new row a rowid above every
 /// other row. `expires_at` is in seconds since the Unix epoch. Exactly one of
-/// `body` and `file` is set.
+/// `body` and `file` is set. `metadata` is a [`Metadata`] as JSON.
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS entries (
         key TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL,
         size INTEGER NOT NULL,
         body BLOB,
-        file TEXT UNIQUE
+        file TEXT UNIQUE,
+        metadata TEXT
     );
 ";
+
+/// What a caller stores beside a value.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub etag: String,
+}
 
 /// The body of a cache entry.
 enum CacheBody {
     Inline(Vec<u8>),
     /// An open file, which stays readable when the entry is evicted.
     File(File),
+}
+
+struct CacheEntry {
+    body: CacheBody,
+    expires_at: u64,
+    metadata: Option<Metadata>,
 }
 
 /// The body file of a write in progress, in `tmp/`. It is locked from its
@@ -311,6 +324,8 @@ struct Writer {
     store: Arc<Store>,
     key: String,
     expires_at: i64,
+    /// The row's `metadata` column.
+    metadata: Option<String>,
     buffer: Buffer,
 }
 
@@ -356,10 +371,14 @@ impl Writer {
             }
         };
         let file = guard.as_ref().map(|guard| guard.id.as_str());
-        match self
-            .store
-            .insert(&self.key, self.expires_at, size, inline_body, file)
-        {
+        match self.store.insert(
+            &self.key,
+            self.expires_at,
+            size,
+            inline_body,
+            file,
+            self.metadata.as_deref(),
+        ) {
             Ok(replaced) => {
                 // Unlock the new body file only now that its row is
                 // committed.
@@ -421,19 +440,26 @@ impl Store {
         self.dir.join("data").join(id)
     }
 
-    /// The body and expiry of `key`, or `None` when it is absent or expires
-    /// at or before `now`.
-    fn get(&self, key: &str, now: u64) -> Result<Option<(CacheBody, u64)>> {
-        let row: Option<(i64, Option<Vec<u8>>, Option<String>)> = self
+    /// The entry for `key`, or `None` when it is absent or expires at or
+    /// before `now`.
+    fn get(&self, key: &str, now: u64) -> Result<Option<CacheEntry>> {
+        let row = self
             .conn()
             .query_row(
-                "SELECT expires_at, body, file FROM entries
+                "SELECT expires_at, body, file, metadata FROM entries
                  WHERE key = ?1 AND expires_at > ?2",
                 (key, now.cast_signed()),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((expires_at, inline_body, file)) = row else {
+        let Some((expires_at, inline_body, file, metadata)) = row else {
             return Ok(None);
         };
         let body = match (inline_body, file) {
@@ -446,7 +472,13 @@ impl Store {
             },
             (None, None) => color_eyre::eyre::bail!("the entry has neither a body nor a file"),
         };
-        Ok(Some((body, expires_at.cast_unsigned())))
+        Ok(Some(CacheEntry {
+            body,
+            expires_at: expires_at.cast_unsigned(),
+            metadata: metadata
+                .map(|metadata| serde_json::from_str(&metadata))
+                .transpose()?,
+        }))
     }
 
     /// A writer for the body of `key`, which replaces any old entry for
@@ -456,6 +488,7 @@ impl Store {
             store: Arc::clone(self),
             key: key.to_owned(),
             expires_at: i64::try_from(expires_at).unwrap_or(i64::MAX),
+            metadata: None,
             buffer: Buffer::Inline(Vec::new()),
         }
     }
@@ -469,6 +502,7 @@ impl Store {
         size: u64,
         inline_body: Option<Vec<u8>>,
         file: Option<&str>,
+        metadata: Option<&str>,
     ) -> Result<Option<String>> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -480,9 +514,16 @@ impl Store {
             )
             .optional()?;
         tx.execute(
-            "INSERT INTO entries (key, expires_at, size, body, file)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            (key, expires_at, size.cast_signed(), inline_body, file),
+            "INSERT INTO entries (key, expires_at, size, body, file, metadata)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                key,
+                expires_at,
+                size.cast_signed(),
+                inline_body,
+                file,
+                metadata,
+            ),
         )?;
         tx.commit()?;
         Ok(replaced.flatten())
@@ -504,13 +545,14 @@ impl Store {
         Ok(())
     }
 
-    /// The body of `key` and the time it has left, or `None` when it is
+    /// The entry for `key` and the time it has left, or `None` when it is
     /// absent, expired, or unreadable. An unreadable entry is evicted.
-    fn lookup(&self, key: &CacheKey, clock: &dyn Clock) -> Option<(CacheBody, Duration)> {
+    fn lookup(&self, key: &CacheKey, clock: &dyn Clock) -> Option<(CacheEntry, Duration)> {
         match self.get(&key.key, clock.now().as_secs()) {
             Ok(entry) => {
-                let (body, expiry) = entry?;
-                Some((body, clock.remaining(expiry)?))
+                let entry = entry?;
+                let remaining = clock.remaining(entry.expires_at)?;
+                Some((entry, remaining))
             }
             Err(err) => {
                 warn!("API cache read failed for {key}, bypassing cache: {err}");
@@ -597,13 +639,6 @@ impl Store {
         }
         Ok(())
     }
-}
-
-/// A cached value with the `ETag` of the response that it came from.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct ETagged<T> {
-    pub value: T,
-    pub etag: String,
 }
 
 /// The API response cache. Cheap to clone.
@@ -742,9 +777,19 @@ impl ApiCache {
         &self,
         key: &CacheKey,
     ) -> Option<Tagged<T, CachePolicy>> {
+        let (value, _) = self.lookup_with_metadata(key).await?;
+        Some(value)
+    }
+
+    /// [`Self::lookup_value`], with the metadata that the value was stored
+    /// with.
+    pub async fn lookup_with_metadata<T: DeserializeOwned>(
+        &self,
+        key: &CacheKey,
+    ) -> Option<(Tagged<T, CachePolicy>, Option<Metadata>)> {
         let store = self.store.as_deref()?;
-        let (body, remaining) = store.lookup(key, &*self.clock)?;
-        let bytes = match body {
+        let (entry, remaining) = store.lookup(key, &*self.clock)?;
+        let bytes = match entry.body {
             CacheBody::Inline(bytes) => bytes,
             CacheBody::File(file) => {
                 let mut bytes = Vec::new();
@@ -762,7 +807,8 @@ impl ApiCache {
         match serde_json::from_slice(&bytes) {
             Ok(value) => {
                 self.note_hit(key);
-                Some(Tagged::new(value, CachePolicy::Cacheable(remaining)))
+                let value = Tagged::new(value, CachePolicy::Cacheable(remaining));
+                Some((value, entry.metadata))
             }
             Err(err) => {
                 warn!("API cache entry for {key} does not parse, evicting: {err}");
@@ -777,12 +823,33 @@ impl ApiCache {
     /// caller keeps the value it already has. An oversized one replaces the
     /// old entry with nothing.
     pub async fn store_value<T: Serialize>(&self, key: &CacheKey, tagged: &Tagged<T, CachePolicy>) {
+        self.store_entry(key, tagged, None).await;
+    }
+
+    /// [`Self::store_value`], with `metadata` beside the value.
+    pub async fn store_value_with_metadata<T: Serialize>(
+        &self,
+        key: &CacheKey,
+        tagged: &Tagged<T, CachePolicy>,
+        metadata: &Metadata,
+    ) {
+        self.store_entry(key, tagged, Some(metadata)).await;
+    }
+
+    async fn store_entry<T: Serialize>(
+        &self,
+        key: &CacheKey,
+        tagged: &Tagged<T, CachePolicy>,
+        metadata: Option<&Metadata>,
+    ) {
         let CachePolicy::Cacheable(lifetime) = *tagged.tag() else {
             return;
         };
         let Some(mut writer) = self.writer(key, lifetime) else {
             return;
         };
+        writer.metadata = metadata
+            .map(|metadata| serde_json::to_string(metadata).expect("metadata serializes to JSON"));
         let bytes = match serde_json::to_vec(tagged.value()) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -796,26 +863,13 @@ impl ApiCache {
         }
     }
 
-    /// The value that [`Self::store_etag`] cached under `key`, with its
-    /// `ETag`, to revalidate with `If-None-Match`.
-    pub async fn lookup_etag<T: DeserializeOwned>(&self, key: &CacheKey) -> Option<ETagged<T>> {
-        self.lookup_value(key).await.map(Tagged::untag)
-    }
-
-    /// Store a value under `key` with the response's `ETag`. The entry does
-    /// not expire: the caller revalidates it on each use.
-    pub async fn store_etag<T: Serialize>(&self, key: &CacheKey, value: &ETagged<T>) {
-        self.store_value(key, &Tagged::new(value, CachePolicy::IMMUTABLE))
-            .await;
-    }
-
     /// Replay the stream cached under `key`, or `None` if the key doesn't
     /// exist, has expired, or is unusable at open. The entry streams from
     /// disk; a read failure after open fails the replayed stream.
     pub fn lookup_stream(&self, key: &CacheKey) -> Option<Tagged<JsonStream, CachePolicy>> {
-        let (body, remaining) = self.store.as_deref()?.lookup(key, &*self.clock)?;
+        let (entry, remaining) = self.store.as_deref()?.lookup(key, &*self.clock)?;
         self.note_hit(key);
-        let stream = match body {
+        let stream = match entry.body {
             CacheBody::Inline(bytes) => json_lines(futures_util::stream::once(async {
                 Ok::<_, io::Error>(bytes::Bytes::from(bytes))
             })),
@@ -1039,6 +1093,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn metadata_is_replaced_with_its_value() {
+        let dir = TempDir::new().unwrap();
+        let cache = test_cache(&dir);
+        let key = CacheKey::new("http://t", "get_release", &());
+        let lookup = async || {
+            let (value, metadata) = cache.lookup_with_metadata::<u32>(&key).await.unwrap();
+            (value.untag(), metadata)
+        };
+
+        let metadata = Metadata {
+            etag: "\"v1\"".to_owned(),
+        };
+        cache
+            .store_value_with_metadata(&key, &Tagged::new(1, HOUR), &metadata)
+            .await;
+        assert_eq!(lookup().await, (1, Some(metadata)));
+
+        cache.store_value(&key, &Tagged::new(2, HOUR)).await;
+        assert_eq!(lookup().await, (2, None));
+    }
+
     // An Uncacheable tag makes the store a no-op: the cache itself honors
     // the handler's verdict.
     #[tokio::test]
@@ -1095,22 +1171,6 @@ mod tests {
         fn now(&self) -> Duration {
             Duration::from_secs(self.0.load(Ordering::Relaxed))
         }
-    }
-
-    #[tokio::test]
-    async fn a_value_with_an_etag_does_not_expire() {
-        let dir = TempDir::new().unwrap();
-        let clock = TestClock::default();
-        let cache = clock.cache(&dir);
-        let key = CacheKey::new("http://t", "get_release", &());
-        let tagged = ETagged {
-            value: 2,
-            etag: "\"v2\"".to_owned(),
-        };
-
-        cache.store_etag(&key, &tagged).await;
-        clock.advance(Duration::from_hours(100 * 365 * 24));
-        assert_eq!(cache.lookup_etag(&key).await, Some(tagged));
     }
 
     #[tokio::test]
@@ -1330,7 +1390,7 @@ mod tests {
     }
 
     fn read(cache: &Arc<Store>, key: &str) -> Option<Vec<u8>> {
-        match cache.get(key, now()).unwrap()?.0 {
+        match cache.get(key, now()).unwrap()?.body {
             CacheBody::Inline(bytes) => Some(bytes),
             CacheBody::File(mut file) => {
                 let mut bytes = Vec::new();
@@ -1434,11 +1494,14 @@ mod tests {
         writer.commit().unwrap();
 
         assert!(
-            matches!(cache.get("small", now()).unwrap(), Some((CacheBody::Inline(b), _)) if b == b"12345678")
+            matches!(cache.get("small", now()).unwrap(), Some(CacheEntry { body: CacheBody::Inline(b), .. }) if b == b"12345678")
         );
         assert!(matches!(
             cache.get("large", now()).unwrap(),
-            Some((CacheBody::File(_), _))
+            Some(CacheEntry {
+                body: CacheBody::File(_),
+                ..
+            })
         ));
         assert_eq!(read(&cache, "large").unwrap(), b"123456789");
         assert_eq!(read(&cache, "missing"), None);
@@ -1541,7 +1604,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cache = open_cache(tmp.path(), 100);
         put(&cache, "k", b"a large body");
-        let Some((CacheBody::File(mut file), _)) = cache.get("k", now()).unwrap() else {
+        let Some(CacheEntry {
+            body: CacheBody::File(mut file),
+            ..
+        }) = cache.get("k", now()).unwrap()
+        else {
             panic!("expected a file body");
         };
         cache.remove("k").unwrap();

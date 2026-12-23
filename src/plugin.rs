@@ -22,12 +22,13 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{CONNECT_TIMEOUT, client_builder};
-use crate::api_cache::{self, ApiCache, ETagged};
+use crate::api_cache::{self, ApiCache, CachePolicy, Metadata};
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::env;
 use crate::error::user_error;
 use crate::render::OutputOptions;
 use crate::settings::Settings;
+use crate::tag::Tagged;
 use crate::user_agent::user_agent;
 
 #[derive(Serialize, Deserialize)]
@@ -97,16 +98,16 @@ impl GitHub {
     /// its `ETag`, and GitHub answers 304 while it is still the latest.
     async fn latest(&self, cache: &ApiCache) -> Result<Release> {
         let key = cache.key("plugin_latest_release", &());
-        let cached = cache.lookup_etag::<Release>(&key).await;
+        let cached = cache.lookup_with_metadata::<Release>(&key).await;
         let mut request = self.get("releases/latest");
-        if let Some(cached) = &cached {
-            request = request.header(IF_NONE_MATCH, &cached.etag);
+        if let Some((_, Some(metadata))) = &cached {
+            request = request.header(IF_NONE_MATCH, &metadata.etag);
         }
         let response = request.send().await?;
         if response.status() == StatusCode::NOT_MODIFIED
-            && let Some(cached) = cached
+            && let Some((release, _)) = cached
         {
-            return Ok(cached.value);
+            return Ok(release.untag());
         }
         let response = response.error_for_status()?;
         let etag = response
@@ -114,13 +115,14 @@ impl GitHub {
             .get(ETAG)
             .and_then(|etag| etag.to_str().ok())
             .map(str::to_owned);
-        let value = response.json().await?;
-        let Some(etag) = etag else {
-            return Ok(value);
-        };
-        let release = ETagged { value, etag };
-        cache.store_etag(&key, &release).await;
-        Ok(release.value)
+        // The entry does not expire, because each lookup revalidates it.
+        let release = Tagged::new(response.json().await?, CachePolicy::IMMUTABLE);
+        if let Some(etag) = etag {
+            cache
+                .store_value_with_metadata(&key, &release, &Metadata { etag })
+                .await;
+        }
+        Ok(release.untag())
     }
 
     async fn release(&self, version: &Version) -> Result<Release> {

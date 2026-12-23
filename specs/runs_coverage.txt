@@ -8,7 +8,7 @@
 mock-runs-server
 snouty --json runs list --status completed --limit 100
 [!staging] env_from_json_find run_id launcher!=debugging -- --json runs modules $R_run_id -- num_locations<=5000
-[staging] env_from_json_find run_id launcher=basic_test -- --json runs modules $R_run_id -- num_locations<=5000
+[staging] env_from_json_find run_id launcher=basic_test -- --json runs modules $R_run_id -- num_locations<=5000 num_files>=2
 snouty --json runs modules $R_run_id
 # A module built without debug info lists one file, with no name, so its tree
 # has no file rows. The mock's modules all list one file.

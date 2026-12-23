@@ -5,10 +5,12 @@
 //! [`CachePolicy::from_headers`]). The live API grants one only for a
 //! resource that can no longer change — a terminal run's detail, its logs,
 //! and a finished build's logs — and sends `no-cache` for everything else
-//! (observed on the antithesis-orbitinghail tenant, release 67.0). The one
+//! (observed on the antithesis-orbitinghail tenant, release 67.0). An
 //! exception is logs up to a fixed vtime, which never change once the
 //! timeline has passed it and are then cached whatever the headers say (see
-//! `AntithesisApi::get_run_logs`).
+//! `AntithesisApi::get_run_logs`). `snouty plugin` also stores GitHub's latest
+//! release whatever the headers say, with its `ETag`, and revalidates it on
+//! each use.
 //! An entry expires when its freshness lifetime runs out. The cache never
 //! revalidates: an expired entry is a miss.
 //!

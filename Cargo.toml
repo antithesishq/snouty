@@ -91,7 +91,7 @@ thiserror = "2"
 pulldown-cmark = "0.13.6"
 libc = "0.2"
 regex = "1"
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 shlex = "2"
 serde_yaml = "0.9"
 toml = "1.1.2"

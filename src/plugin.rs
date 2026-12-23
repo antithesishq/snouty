@@ -26,7 +26,6 @@ use crate::api_cache::{self, ApiCache, CachePolicy, Metadata};
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::env;
 use crate::error::user_error;
-use crate::render::OutputOptions;
 use crate::settings::Settings;
 use crate::tag::Tagged;
 use crate::user_agent::user_agent;
@@ -62,12 +61,7 @@ impl GitHub {
     fn from_env() -> Result<Self> {
         let host = env::var("GH_HOST")?
             .map_or_else(|| "github.com".to_owned(), |host| host.to_ascii_lowercase());
-        let (api, tokens) = if host == "github.com" {
-            (
-                "https://api.github.com".to_owned(),
-                ["GH_TOKEN", "GITHUB_TOKEN"],
-            )
-        } else if host.ends_with(".ghe.com") {
+        let (api, tokens) = if host == "github.com" || host.ends_with(".ghe.com") {
             (format!("https://api.{host}"), ["GH_TOKEN", "GITHUB_TOKEN"])
         } else {
             (
@@ -139,7 +133,7 @@ impl GitHub {
     }
 
     /// The files of `release`, by their path in the plugin.
-    async fn files(&self, release: &Release) -> Result<BTreeMap<String, Vec<u8>>> {
+    async fn files(&self, release: &Release) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
         let asset = release
             .assets
             .iter()
@@ -173,7 +167,7 @@ impl GitHub {
             }
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
-            files.insert(path.to_string_lossy().into_owned(), bytes);
+            files.insert(path, bytes);
         }
         Ok(files)
     }
@@ -199,20 +193,16 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
         if entry.file_type().is_dir() {
             continue;
         }
-        let path = entry
-            .path()
-            .strip_prefix(dir)?
-            .to_string_lossy()
-            .into_owned();
-        let label = match expected.remove(&path) {
+        let path = entry.path().strip_prefix(dir)?;
+        let label = match expected.remove(path) {
             None => "added",
             Some(bytes) if fs::read(entry.path()).ok().as_ref() != Some(&bytes) => "modified",
             Some(_) => continue,
         };
-        let _ = write!(changes, "\n  {label:<8}  {path}");
+        let _ = write!(changes, "\n  {label:<8}  {}", path.display());
     }
     for path in expected.keys() {
-        let _ = write!(changes, "\n  removed   {path}");
+        let _ = write!(changes, "\n  removed   {}", path.display());
     }
     if changes.is_empty() {
         return Ok(version);
@@ -224,9 +214,9 @@ async fn verify_installed(github: &GitHub, dir: &Path) -> Result<Version> {
 
 #[derive(Serialize)]
 struct Installed {
-    version: String,
+    version: Version,
     /// The version that the install replaced, when it checked one.
-    previous_version: Option<String>,
+    previous_version: Option<Version>,
     path: PathBuf,
 }
 
@@ -251,13 +241,12 @@ async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> 
         Some(version) => github.release(version).await?,
         None => github.latest(cache).await?,
     };
-    let version = release.version()?;
     let installed = Installed {
-        version: version.to_string(),
-        previous_version: previous.as_ref().map(Version::to_string),
+        version: release.version()?,
+        previous_version: previous,
         path: dest.clone(),
     };
-    if previous == Some(version) {
+    if installed.previous_version.as_ref() == Some(&installed.version) {
         return Ok(installed);
     }
     let files = github.files(&release).await?;
@@ -287,11 +276,7 @@ async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> 
     Ok(installed)
 }
 
-pub async fn cmd_plugin(
-    command: PluginCommands,
-    settings: &Settings,
-    OutputOptions { json, verbose }: OutputOptions,
-) -> Result<()> {
+pub async fn cmd_plugin(command: PluginCommands, settings: &Settings, json: bool) -> Result<()> {
     let github = GitHub::from_env()?;
     // A maximum size of 0 disables the cache: do not create its directory.
     let max_file_size = settings.api_cache_max_file_size();
@@ -301,13 +286,13 @@ pub async fn cmd_plugin(
         max_file_size,
         settings.api_cache_max_size(),
         github.api.clone(),
-        verbose,
+        false,
     );
     match command {
         PluginCommands::Version => {
             let version = github.latest(&cache).await?.version()?;
             if json {
-                println!("{}", serde_json::json!({ "version": version.to_string() }));
+                println!("{}", serde_json::json!({ "version": version }));
             } else {
                 println!("{version}");
             }
@@ -432,7 +417,7 @@ mod tests {
         install(Some("0.4.0"), false).await.unwrap();
         assert_eq!(fs::read(dir.join(SKILL)).unwrap(), b"# 0.4.0\n");
         let updated = install(None, false).await.unwrap();
-        assert_eq!(updated.previous_version.as_deref(), Some("0.4.0"));
+        assert_eq!(updated.previous_version, Some(Version::new(0, 4, 0)));
         assert_eq!(fs::read(dir.join(SKILL)).unwrap(), b"# 0.5.0\n");
 
         fs::write(dir.join("notes.md"), "mine").unwrap();
@@ -455,7 +440,7 @@ mod tests {
         install(None, true).await.unwrap();
         assert!(!dir.join("notes.md").exists());
         let again = install(None, false).await.unwrap();
-        assert_eq!(again.previous_version.as_deref(), Some("0.5.0"));
+        assert_eq!(again.previous_version, Some(Version::new(0, 5, 0)));
         // Only the plugin is left in the target: no staging or old directory.
         assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
     }

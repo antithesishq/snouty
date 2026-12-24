@@ -363,8 +363,9 @@ the `digest` that GitHub shows for each `mise-v<version>-<platform>` asset.
 ### Checks that the Stop hooks run
 
 The Stop hooks in `.claude/settings.json` run these checks each time the agent
-stops, and wake the agent with the errors when a check fails. Do not run them
-yourself while you work, except before a push.
+stops, and wake the agent with the errors when a check fails. The project hooks
+of Synth, our Pi Roam install, run the same scripts from `.synth/hooks.json`.
+Do not run them yourself while you work, except before a push.
 
 - `scripts/check-cargo.sh`: `cargo fmt`, then
   `cargo clippy --all-targets -- -D warnings`.
@@ -374,8 +375,8 @@ yourself while you work, except before a push.
 - `scripts/check-shell.sh`: `shellcheck` on each `*.sh` file and each script
   with a `sh` or `bash` shebang, tracked or new.
 
-When you add a check to a hook, add it to this list. A hook runs its tool
-through `mise exec`, which installs the tool on first use.
+When you add a check to a hook, add it to both hook files and to this list. A
+hook runs its tool through `mise exec`, which installs the tool on first use.
 
 ## Changing this file
 

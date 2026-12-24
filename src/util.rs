@@ -89,8 +89,8 @@ pub fn try_remove_file(path: &Path) {
     }
 }
 
-/// Moves the directory `new` to `dest`, in place of what is there. The old
-/// `dest`, if any, is left in the parent of `new`, for the caller to delete.
+/// Swaps the directories `new` and `dest`, or moves `new` to `dest` when
+/// `dest` does not exist.
 ///
 /// The swap is atomic where the filesystem supports it. Elsewhere, a process
 /// that stops partway can leave no `dest`, but never a part of one.
@@ -99,9 +99,14 @@ pub fn replace_dir(new: &Path, dest: &Path) -> io::Result<()> {
         return Ok(());
     }
     // `dest` does not exist, or the filesystem cannot swap.
-    match fs::rename(dest, new.with_extension("old")) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => fs::rename(new, dest),
+    let old = new.with_extension("old");
+    match fs::rename(dest, &old) {
+        Ok(()) => {
+            fs::rename(new, dest)?;
+            fs::rename(&old, new)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(new, dest),
+        Err(err) => Err(err),
     }
 }
 
@@ -138,7 +143,6 @@ mod tests {
             assert!(dest.join(file).exists());
         }
         assert!(!dest.join("first").exists());
-        // The swap, not the fallback, leaves the old directory at `new`.
         assert!(new.join("first").exists());
     }
 

@@ -17,7 +17,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::api::client_builder_with;
+use crate::api::{client_builder_with, cut_lines, error_body_message, read_error_body};
 use crate::api_cache::{self, ApiCache, CachePolicy, Metadata};
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::env;
@@ -52,6 +52,21 @@ struct GitHub {
     api: String,
     token: Option<String>,
     cache: ApiCache,
+}
+
+/// `response`, or an error with GitHub's message when its status is one: a
+/// rate limit is otherwise a bare 403.
+async fn check_status(response: reqwest::Response) -> Result<reqwest::Response> {
+    let Err(err) = response.error_for_status_ref() else {
+        return Ok(response);
+    };
+    let message = error_body_message(&read_error_body(response).await);
+    let err = Report::new(err);
+    Err(if message.is_empty() {
+        err
+    } else {
+        err.note(cut_lines(&message))
+    })
 }
 
 impl GitHub {
@@ -121,7 +136,7 @@ impl GitHub {
                 "antithesis plugin {version} has no release"
             )));
         }
-        let response = response.error_for_status()?;
+        let response = check_status(response).await?;
         let etag = response
             .headers()
             .get(ETAG)
@@ -144,12 +159,10 @@ impl GitHub {
             .iter()
             .find(|asset| asset.name == name)
             .ok_or_else(|| user_error(format!("release {tag} has no {name}")))?;
-        Ok(self
+        let request = self
             .get(&format!("releases/assets/{}", asset.id))
-            .header(ACCEPT, "application/octet-stream")
-            .send()
-            .await?
-            .error_for_status()?)
+            .header(ACCEPT, "application/octet-stream");
+        check_status(request.send().await?).await
     }
 
     async fn sums(&self, release: &Release) -> Result<String> {
@@ -500,5 +513,28 @@ mod tests {
         let err = install("0.5.0").await.unwrap_err();
         assert!(err.to_string().contains("modified  plugin.json"), "{err}");
         verify(&installed.path, &installed.version, &sums("0.4.0")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_shows_the_message_of_github_and_does_not_suggest_force() {
+        let (server, github, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
+        let target = TempDir::new().unwrap();
+        let install = |version| install(&github, args(&target, Some(version), false));
+        install("0.4.0").await.unwrap();
+        // The check of the installed 0.4.0 is the request that fails.
+        Mock::given(path(
+            "/repos/antithesishq/antithesis-plugin/releases/tags/v0.4.0",
+        ))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+        let shown = format!("{:?}", install("0.5.0").await.unwrap_err());
+        assert!(shown.contains("API rate limit exceeded"), "{shown}");
+        assert!(!shown.contains("--force"), "{shown}");
     }
 }

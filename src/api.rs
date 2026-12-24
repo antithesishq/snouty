@@ -2248,7 +2248,7 @@ fn query_rejection(message: &str) -> Option<&str> {
 /// Cut each line of `text` to 200 characters, so that an enormous error page
 /// stays a usable note. Each line gets its own cut, because the last line of
 /// a message often carries the reason.
-fn cut_lines(text: &str) -> String {
+pub fn cut_lines(text: &str) -> String {
     const MAX_LEN: usize = 200;
     text.lines()
         .map(|line| match line.char_indices().nth(MAX_LEN) {

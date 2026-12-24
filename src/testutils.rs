@@ -13,7 +13,10 @@ pub use crate::env::TEST_SECOND_MS_VAR_NAME;
 
 /// A reqwest client with default settings.
 pub fn test_client() -> reqwest::Client {
-    crate::api::client_builder().build().unwrap()
+    crate::api::client_builder(&crate::settings::Settings::default())
+        .unwrap()
+        .build()
+        .unwrap()
 }
 
 /// A GET from `test_client`, in place of the disallowed `reqwest::get`.

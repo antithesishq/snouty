@@ -17,7 +17,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::api::{client_builder_with, cut_lines, error_body_message, read_error_body};
+use crate::api::{client_builder, cut_lines, error_body_message, read_error_body};
 use crate::api_cache::{self, ApiCache, CachePolicy, Metadata};
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::env;
@@ -84,9 +84,7 @@ impl GitHub {
             )
         };
         let token = env::var(tokens[0])?.or(env::var(tokens[1])?);
-        let http = client_builder_with(settings)?
-            .user_agent(user_agent())
-            .build()?;
+        let http = client_builder(settings)?.user_agent(user_agent()).build()?;
         let cache = ApiCache::new(
             api_cache::default_dir(settings),
             settings.api_cache_max_file_size(),

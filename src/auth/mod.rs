@@ -18,6 +18,7 @@ use http::HeaderValue;
 use crate::{
     env,
     error::user_error,
+    settings::Settings,
     tag::{Tag, Tagged},
 };
 
@@ -148,12 +149,14 @@ impl CredentialLookup {
         Self::GithubActionsOidc,
     ];
 
-    fn resolve(self) -> Result<Option<SourcedCredential>> {
+    fn resolve(self, settings: &Settings) -> Result<Option<SourcedCredential>> {
         match self {
             Self::Environment => AuthenticationInfo::try_from_env(),
             Self::Keychain => stored_in(Some(CredentialStore::Keychain)),
             Self::CredentialsFile => stored_in(CredentialStore::credentials_file()),
-            Self::GithubActionsOidc => AuthenticationInfo::try_from_github_actions_environment(),
+            Self::GithubActionsOidc => {
+                AuthenticationInfo::try_from_github_actions_environment(settings)
+            }
         }
     }
 }
@@ -192,9 +195,9 @@ impl AuthenticationInfo {
 
     /// The credential that every command finds, with where it comes from, or
     /// `None` when there is none.
-    pub(crate) fn find_ambient() -> Result<Option<SourcedCredential>> {
+    pub(crate) fn find_ambient(settings: &Settings) -> Result<Option<SourcedCredential>> {
         for lookup in CredentialLookup::RESOLUTION_ORDER {
-            if let Some(found) = lookup.resolve()? {
+            if let Some(found) = lookup.resolve(settings)? {
                 return Ok(Some(found));
             }
         }
@@ -206,10 +209,12 @@ impl AuthenticationInfo {
     ///
     /// This always opens the system keychain. Only a command that reports on
     /// the credentials may call it.
-    pub(crate) fn available_ambient_credentials() -> Result<Vec<SourcedCredential>> {
+    pub(crate) fn available_ambient_credentials(
+        settings: &Settings,
+    ) -> Result<Vec<SourcedCredential>> {
         let mut found = Vec::new();
         for lookup in CredentialLookup::RESOLUTION_ORDER {
-            match lookup.resolve() {
+            match lookup.resolve(settings) {
                 Ok(Some(credential)) => found.push(credential),
                 Ok(None) => {}
                 // Past the first credential no command reads any further, so
@@ -244,8 +249,8 @@ impl AuthenticationInfo {
         Ok(None)
     }
 
-    pub(crate) fn for_ambient_configuration() -> Result<SourcedCredential> {
-        match Self::find_ambient()? {
+    pub(crate) fn for_ambient_configuration(settings: &Settings) -> Result<SourcedCredential> {
+        match Self::find_ambient(settings)? {
             Some(found) => Ok(found),
             None => Err(user_error(NO_CREDENTIALS_MESSAGE)
                 .suggestion(no_credentials_suggestion(in_github_actions()))),
@@ -349,6 +354,7 @@ mod tests {
             "set `ANTITHESIS_API_KEY` to a valid API key"
         );
         let oidc = AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
+            crate::testutils::test_client(),
             "http://127.0.0.1:1/token".to_owned(),
             crate::testutils::fake_secrets::FAKE_OIDC_REQUEST_TOKEN.to_owned(),
         ))

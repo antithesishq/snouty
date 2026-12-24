@@ -110,7 +110,9 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Plugin { command } => {
             snouty::plugin::cmd_plugin(command, &settings?, output.json).await
         }
-        Commands::Docs { offline, command } => docs::cmd_docs(command, offline, output).await,
+        Commands::Docs { offline, command } => {
+            docs::cmd_docs(command, offline, &settings?, output).await
+        }
         Commands::Settings { command } => match command {
             SettingsCommands::Show => snouty::settings::cmd_settings_show(&settings?, output.json),
         },
@@ -352,7 +354,7 @@ async fn cmd_launch(
 
     // A failed status update does not fail the launch: the run has started,
     // and Antithesis still posts the result.
-    match run_metadata::post_pending_status(&params).await {
+    match run_metadata::post_pending_status(&params, settings).await {
         Some(Ok(context)) => eprintln!("Set the GitHub commit status {context} to pending"),
         Some(Err(err)) => eprintln!("warning: {err:#}"),
         None => {}

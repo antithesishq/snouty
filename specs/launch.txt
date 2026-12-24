@@ -599,6 +599,15 @@ stderr '"antithesis.integrations.github.callback_url": "http://127.0.0.1:[0-9]+/
 stderr '"antithesis.integrations.github.token": "\[REDACTED\]"'
 stderr 'Set the GitHub commit status continuous-testing/antithesis to pending'
 
+# The commit status goes through the proxy: only the proxy, which is the mock
+#    server here, resolves the host.
+mock-server 200 '{"message":"Success","runId":"run-123"}'
+set-env ANTITHESIS_HTTPS_PROXY ${ANTITHESIS_BASE_URL}
+env GITHUB_API_URL=http://github.invalid
+snouty launch --launcher advanced_test --max-compute-hours 24
+stderr 'Set the GitHub commit status continuous-testing/antithesis to pending'
+env ANTITHESIS_HTTPS_PROXY=
+
 # A failed commit status update is a warning, and the launch succeeds.
 mock-server 200 '{"message":"Success","runId":"run-123"}'
 env GITHUB_API_URL=http://127.0.0.1:1

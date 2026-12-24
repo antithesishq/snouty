@@ -11,10 +11,11 @@ use tempfile::NamedTempFile;
 
 mod snippet;
 
-use crate::api::{CONNECT_TIMEOUT, client_builder};
+use crate::api::client_builder;
 use crate::cli::DocsCommands;
 use crate::error::user_error;
 use crate::render::OutputOptions;
+use crate::settings::Settings;
 use crate::tree;
 use crate::user_agent::user_agent;
 
@@ -72,10 +73,11 @@ fn checked_recently() -> bool {
 pub async fn cmd_docs(
     command: DocsCommands,
     offline: bool,
+    settings: &Settings,
     OutputOptions { json, .. }: OutputOptions,
 ) -> Result<()> {
     if !offline && !checked_recently() {
-        update_with_fallback().await?;
+        update_with_fallback(settings).await?;
     }
 
     ensure_docs_db_available(offline)?;
@@ -110,8 +112,8 @@ pub async fn cmd_docs(
     }
 }
 
-async fn update_with_fallback() -> Result<()> {
-    if let Err(e) = download_and_cache_db().await {
+async fn update_with_fallback(settings: &Settings) -> Result<()> {
+    if let Err(e) = download_and_cache_db(settings).await {
         if db_path()?.exists() {
             eprintln!("Warning: failed to update docs, falling back to cached docs\n    {e:#}\n");
         } else {
@@ -139,8 +141,8 @@ fn ensure_docs_db_available(offline: bool) -> Result<()> {
     )))
 }
 
-async fn download_and_cache_db() -> Result<()> {
-    if let Some((bytes, etag)) = fetch_db_if_changed().await? {
+async fn download_and_cache_db(settings: &Settings) -> Result<()> {
+    if let Some((bytes, etag)) = fetch_db_if_changed(settings).await? {
         // Drop the old ETag first: if writing the new one fails, the next
         // command downloads afresh instead of pairing the new database with
         // the old ETag.
@@ -165,12 +167,8 @@ async fn download_and_cache_db() -> Result<()> {
 
 /// `fetch_db_if_changed` returns Ok(None) if the server indicates the database
 /// has not changed (304 Not Modified).
-async fn fetch_db_if_changed() -> Result<Option<(Vec<u8>, String)>> {
-    // No read timeout: the database is several MB, and a slow download must finish.
-    let client = client_builder()
-        .user_agent(user_agent())
-        .connect_timeout(crate::env::scaled_wait(CONNECT_TIMEOUT))
-        .build()?;
+async fn fetch_db_if_changed(settings: &Settings) -> Result<Option<(Vec<u8>, String)>> {
+    let client = client_builder(settings)?.user_agent(user_agent()).build()?;
     let mut request = client.get(format!("{}/sqlite.db", docs_url()));
 
     // Without the database, a 304 would leave nothing to read.

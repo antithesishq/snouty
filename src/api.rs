@@ -504,20 +504,17 @@ const _: fn(RunStreamNotificationType) = |kind| match kind {
 /// long time. `snouty login` bounds its requests, because it must not hang.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A reqwest builder with a rustls crypto provider installed: aws-lc-rs,
-/// unless another is already installed. reqwest panics on `build` without one,
-/// so every client must start here.
+/// A reqwest builder with the connect timeout and the proxy of `settings`. It
+/// sets no read or total timeout, so a slow request is never aborted.
+///
+/// It installs a rustls crypto provider, aws-lc-rs, unless another is already
+/// installed. reqwest panics on `build` without one, so every client must
+/// start here.
 #[allow(clippy::disallowed_methods)]
-pub fn client_builder() -> reqwest::ClientBuilder {
+pub fn client_builder(settings: &Settings) -> Result<reqwest::ClientBuilder> {
     // Err means a provider is already installed, which is enough.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    Client::builder()
-}
-
-/// A [`client_builder`] with the connect timeout and the proxy of `settings`.
-/// It sets no read or total timeout, so a slow request is never aborted.
-pub fn client_builder_with(settings: &Settings) -> Result<reqwest::ClientBuilder> {
-    let mut builder = client_builder().connect_timeout(CONNECT_TIMEOUT);
+    let mut builder = Client::builder().connect_timeout(crate::env::scaled_wait(CONNECT_TIMEOUT));
     if let Some(proxy_address) = settings.https_proxy() {
         let proxy = Proxy::all(proxy_address.clone())
             .wrap_err_with(|| eyre!("invalid proxy URL: {proxy_address}"))?;
@@ -852,7 +849,7 @@ impl AntithesisApi {
     /// The client for the credential that every command finds. A rejection
     /// of it names the step that fixes it at its source.
     pub fn new(settings: &Settings, verbose: bool) -> Result<Self> {
-        let credential = AuthenticationInfo::for_ambient_configuration()?;
+        let credential = AuthenticationInfo::for_ambient_configuration(settings)?;
         let next_step = rejected_credential_next_step(&credential);
         Ok(Self {
             rejected_next_step: Some(next_step),
@@ -1922,7 +1919,7 @@ pub(crate) struct HttpClient {
 
 impl HttpClient {
     pub(crate) fn new(settings: &Settings, verbose: bool) -> Result<Self> {
-        let client = client_builder_with(settings)?
+        let client = client_builder(settings)?
             .default_headers(default_request_headers()?)
             .build()
             .wrap_err("failed to build API client")?;
@@ -5199,6 +5196,7 @@ mod tests {
                 .await;
         }
         let auth = AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
+            crate::testutils::test_client(),
             format!("{}/token?api-version=2.0", server.uri()),
             FAKE_OIDC_REQUEST_TOKEN.to_owned(),
         ));

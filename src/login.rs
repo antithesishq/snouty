@@ -534,7 +534,7 @@ async fn fetch_registry(
     let (authentication, env_next_step) = if let Some(credentials) = new_credentials {
         (credentials.to_unrefreshable_authentication_info(), None)
     } else {
-        let found = match AuthenticationInfo::find_ambient() {
+        let found = match AuthenticationInfo::find_ambient(settings) {
             // Login replaces a stored username and password, so that error
             // suggests a new login.
             Err(err) if matches!(err.downcast_ref(), Some(UnsupportedPassword::Stored)) => {

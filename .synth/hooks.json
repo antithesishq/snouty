@@ -1,0 +1,10 @@
+{
+  "onYield": [
+    { "name": "typos", "command": "scripts/check-typos.sh", "timeout": 60 },
+    { "name": "ruff", "command": "scripts/check-python.sh", "timeout": 120 },
+    { "name": "shellcheck", "command": "scripts/check-shell.sh", "timeout": 60 }
+  ],
+  "afterRun": [
+    { "name": "clippy", "command": "scripts/check-cargo.sh", "timeout": 600 }
+  ]
+}

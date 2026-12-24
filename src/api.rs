@@ -514,6 +514,18 @@ pub fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
 }
 
+/// A [`client_builder`] with the connect timeout and the proxy of `settings`.
+/// It sets no read or total timeout, so a slow request is never aborted.
+pub fn client_builder_with(settings: &Settings) -> Result<reqwest::ClientBuilder> {
+    let mut builder = client_builder().connect_timeout(CONNECT_TIMEOUT);
+    if let Some(proxy_address) = settings.https_proxy() {
+        let proxy = Proxy::all(proxy_address.clone())
+            .wrap_err_with(|| eyre!("invalid proxy URL: {proxy_address}"))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder)
+}
+
 /// How many times one API call is re-sent before its failure surfaces.
 const MAX_RETRIES: u32 = 10;
 
@@ -1913,23 +1925,11 @@ pub(crate) struct HttpClient {
 
 impl HttpClient {
     pub(crate) fn new(settings: &Settings, verbose: bool) -> Result<Self> {
-        let default_headers = default_request_headers()?;
-        // Only a connect timeout (see CONNECT_TIMEOUT): no read or total timeout, so a
-        // slow-but-alive Antithesis request is never aborted no matter how long it runs.
-        let mut builder = client_builder()
-            .default_headers(default_headers)
-            .connect_timeout(CONNECT_TIMEOUT);
-
-        if let Some(proxy_address) = settings.https_proxy() {
-            let proxy = Proxy::all(proxy_address.clone())
-                .wrap_err_with(|| eyre!("invalid proxy URL: {proxy_address}"))?;
-            builder = builder.proxy(proxy);
-        }
-
-        Ok(Self {
-            client: builder.build().wrap_err("failed to build API client")?,
-            verbose,
-        })
+        let client = client_builder_with(settings)?
+            .default_headers(default_request_headers()?)
+            .build()
+            .wrap_err("failed to build API client")?;
+        Ok(Self { client, verbose })
     }
 
     fn log_request(&self, request: &reqwest::Request, body: LoggedBody) {

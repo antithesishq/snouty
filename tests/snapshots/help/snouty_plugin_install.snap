@@ -19,7 +19,7 @@ Restart your agent to load the new plugin.
 
 Examples:
   snouty plugin install --target ~/agent-plugins
-  snouty plugin install --target ./plugins --version 0.4.0
+  snouty plugin install --target ./plugins --version 0.3.1
 
 Usage: snouty plugin install [OPTIONS] --target <TARGET>
 
@@ -29,7 +29,7 @@ Options:
           subdirectory
 
       --version <VERSION>
-          Version to install (e.g. 0.4.0 or 0.4.0-rc.1). Defaults to the latest
+          Version to install (e.g. 0.3.1 or 0.4.0-rc.1). Defaults to the latest
           release
 
       --force

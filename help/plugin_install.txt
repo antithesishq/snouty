@@ -10,4 +10,4 @@ Restart your agent to load the new plugin.
 
 Examples:
   {{ t("snouty plugin install --target ~/agent-plugins")? }}
-  {{ t("snouty plugin install --target ./plugins --version 0.4.0")? }}
+  {{ t("snouty plugin install --target ./plugins --version 0.3.1")? }}

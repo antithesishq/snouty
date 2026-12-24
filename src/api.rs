@@ -892,10 +892,7 @@ impl AntithesisApi {
 
         let http = HttpClient::new(settings, verbose)?;
         let cache_dir = match cache {
-            // A maximum size of 0 disables the cache: do not create its
-            // directory.
-            ResponseCache::Default if settings.api_cache_max_file_size() == 0 => None,
-            ResponseCache::Default => api_cache::default_dir(),
+            ResponseCache::Default => api_cache::default_dir(settings),
             ResponseCache::Disabled => None,
             #[cfg(test)]
             ResponseCache::Dir(dir) => Some(dir),

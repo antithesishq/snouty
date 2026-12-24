@@ -2,10 +2,6 @@
 //! releases of antithesishq/antithesis-plugin. A release's
 //! `antithesis-plugin.tar.gz` holds the plugin's files, and its `SHA256SUMS`
 //! lists them as `sha256sum` does, both with paths relative to the plugin.
-//!
-//! GitHub is reached as `gh` reaches it: `GH_HOST` names the host, and
-//! `GH_TOKEN` or `GITHUB_TOKEN` (`GH_ENTERPRISE_TOKEN` or
-//! `GITHUB_ENTERPRISE_TOKEN` for a GitHub Enterprise Server) the token.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -55,9 +51,11 @@ struct GitHub {
     http: reqwest::Client,
     api: String,
     token: Option<String>,
+    cache: ApiCache,
 }
 
 impl GitHub {
+    /// Takes the host and the token from the variables that `gh` reads.
     fn new(settings: &Settings) -> Result<Self> {
         let host = env::var("GH_HOST")?
             .map_or_else(|| "github.com".to_owned(), |host| host.to_ascii_lowercase());
@@ -73,7 +71,19 @@ impl GitHub {
         let http = client_builder_with(settings)?
             .user_agent(user_agent())
             .build()?;
-        Ok(Self { http, api, token })
+        let cache = ApiCache::new(
+            api_cache::default_dir(settings),
+            settings.api_cache_max_file_size(),
+            settings.api_cache_max_size(),
+            api.clone(),
+            false,
+        );
+        Ok(Self {
+            http,
+            api,
+            token,
+            cache,
+        })
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
@@ -88,11 +98,9 @@ impl GitHub {
     }
 
     /// The release of `version`, or the one that GitHub marks as the latest.
-    /// The cache keeps it with its `ETag`, and GitHub answers 304 while it is
-    /// unchanged.
-    async fn release(&self, version: Option<&Version>, cache: &ApiCache) -> Result<Release> {
-        let key = cache.key("plugin_release", &version);
-        let cached = cache.lookup_with_metadata::<Release>(&key).await;
+    async fn release(&self, version: Option<&Version>) -> Result<Release> {
+        let key = self.cache.key("plugin_release", &version);
+        let cached = self.cache.lookup_with_metadata::<Release>(&key).await;
         let mut request = self.get(&match version {
             Some(version) => format!("releases/tags/v{version}"),
             None => "releases/latest".to_owned(),
@@ -122,14 +130,13 @@ impl GitHub {
         // The entry does not expire, because each lookup revalidates it.
         let release = Tagged::new(response.json().await?, CachePolicy::IMMUTABLE);
         if let Some(etag) = etag {
-            cache
+            self.cache
                 .store_value_with_metadata(&key, &release, &Metadata { etag })
                 .await;
         }
         Ok(release.untag())
     }
 
-    /// Downloads the file `name` of `release`.
     async fn asset(&self, release: &Release, name: &str) -> Result<reqwest::Response> {
         let tag = &release.tag_name;
         let asset = release
@@ -204,7 +211,7 @@ fn verify(dir: &Path, version: &Version, sums: &str) -> Result<()> {
     )))
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct Installed {
     version: Version,
     /// The version that the install replaced, when it checked one.
@@ -215,13 +222,13 @@ struct Installed {
 /// Install the plugin in `<target>/antithesis`. An install that stops partway
 /// leaves the old plugin, the new one or none, never a part of one, so running
 /// it again completes it.
-async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> Result<Installed> {
+async fn install(github: &GitHub, args: PluginInstallArgs) -> Result<Installed> {
     let dest = args.target.join("antithesis");
     let exists = fs::symlink_metadata(&dest).is_ok();
     // --force skips the check of the old plugin, so suggest it only when that
     // check fails, not when GitHub cannot be reached.
     let suggest_force = |err: Report| {
-        if err.downcast_ref::<reqwest::Error>().is_some() {
+        if err.is::<reqwest::Error>() {
             err
         } else {
             err.suggestion("re-run with --force to replace it anyway")
@@ -237,7 +244,7 @@ async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> 
         Some(version) => eprintln!("Finding antithesis plugin {version}"),
         None => eprintln!("Finding the latest antithesis plugin"),
     }
-    let release = github.release(args.version.as_ref(), cache).await?;
+    let release = github.release(args.version.as_ref()).await?;
     let version = release.version()?;
     let sums = github.sums(&release).await?;
 
@@ -247,7 +254,7 @@ async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> 
             if *previous == version {
                 return verify(&dest, previous, &sums);
             }
-            let release = github.release(Some(previous), cache).await?;
+            let release = github.release(Some(previous)).await?;
             verify(&dest, previous, &github.sums(&release).await?)
         };
         check.await.map_err(suggest_force)?;
@@ -258,52 +265,38 @@ async fn install(github: &GitHub, cache: &ApiCache, args: PluginInstallArgs) -> 
     if staging.exists() {
         fs::remove_dir_all(&staging)?;
     }
-    let installed = Installed {
+    if previous_version.as_ref() != Some(&version) {
+        eprintln!("Downloading antithesis plugin {version}");
+        let tarball = github
+            .asset(&release, "antithesis-plugin.tar.gz")
+            .await?
+            .bytes()
+            .await?;
+
+        eprintln!("Unpacking and verifying the files");
+        let new = staging.join("new");
+        fs::create_dir_all(&new).wrap_err_with(|| format!("cannot create {}", new.display()))?;
+        tar::Archive::new(GzDecoder::new(&*tarball)).unpack(&new)?;
+        verify(&new, &version, &sums)?;
+
+        if exists {
+            fs::rename(&dest, staging.join("old"))?;
+        }
+        fs::rename(&new, &dest)?;
+        fs::remove_dir_all(&staging)?;
+    }
+    Ok(Installed {
         version,
         previous_version,
         path: dest,
-    };
-    let Installed { version, path, .. } = &installed;
-    if installed.previous_version.as_ref() == Some(version) {
-        return Ok(installed);
-    }
-
-    eprintln!("Downloading antithesis plugin {version}");
-    let tarball = github
-        .asset(&release, "antithesis-plugin.tar.gz")
-        .await?
-        .bytes()
-        .await?;
-
-    eprintln!("Unpacking and verifying the files");
-    let new = staging.join("new");
-    fs::create_dir_all(&new).wrap_err_with(|| format!("cannot create {}", new.display()))?;
-    tar::Archive::new(GzDecoder::new(&*tarball)).unpack(&new)?;
-    verify(&new, version, &sums)?;
-
-    if exists {
-        fs::rename(path, staging.join("old"))?;
-    }
-    fs::rename(&new, path)?;
-    fs::remove_dir_all(&staging)?;
-    Ok(installed)
+    })
 }
 
 pub async fn cmd_plugin(command: PluginCommands, settings: &Settings, json: bool) -> Result<()> {
     let github = GitHub::new(settings)?;
-    // A maximum size of 0 disables the cache: do not create its directory.
-    let max_file_size = settings.api_cache_max_file_size();
-    let dir = (max_file_size > 0).then(api_cache::default_dir).flatten();
-    let cache = ApiCache::new(
-        dir,
-        max_file_size,
-        settings.api_cache_max_size(),
-        github.api.clone(),
-        false,
-    );
     match command {
         PluginCommands::Version => {
-            let version = github.release(None, &cache).await?.version()?;
+            let version = github.release(None).await?.version()?;
             if json {
                 println!("{}", serde_json::json!({ "version": version }));
             } else {
@@ -311,7 +304,7 @@ pub async fn cmd_plugin(command: PluginCommands, settings: &Settings, json: bool
             }
         }
         PluginCommands::Install(args) => {
-            let installed = install(&github, &cache, args).await?;
+            let installed = install(&github, args).await?;
             let Installed {
                 version,
                 previous_version,
@@ -374,7 +367,7 @@ mod tests {
 
     /// A mock GitHub with a release of each version, the last one the
     /// latest, and a cache in a new directory.
-    async fn github_with(versions: &[&str]) -> (MockServer, GitHub, ApiCache, TempDir) {
+    async fn github_with(versions: &[&str]) -> (MockServer, GitHub, TempDir) {
         let server = MockServer::start().await;
         let base = "/repos/antithesishq/antithesis-plugin/releases";
         let mut latest = serde_json::Value::Null;
@@ -416,35 +409,36 @@ mod tests {
             .up_to_n_times(1)
             .mount(&server)
             .await;
+        let dir = TempDir::new().unwrap();
         let github = GitHub {
-            http: crate::api::client_builder().build().unwrap(),
+            http: crate::testutils::test_client(),
             api: server.uri(),
             token: None,
+            cache: ApiCache::new(
+                Some(dir.path().to_owned()),
+                1 << 20,
+                1 << 20,
+                server.uri(),
+                false,
+            ),
         };
-        let dir = TempDir::new().unwrap();
-        let cache = ApiCache::new(
-            Some(dir.path().to_owned()),
-            1 << 20,
-            1 << 20,
-            server.uri(),
-            false,
-        );
-        (server, github, cache, dir)
+        (server, github, dir)
+    }
+
+    fn args(target: &TempDir, version: Option<&str>, force: bool) -> PluginInstallArgs {
+        PluginInstallArgs {
+            target: target.path().to_owned(),
+            version: version.map(|version| version.parse().unwrap()),
+            force,
+        }
     }
 
     #[tokio::test]
     async fn installs_updates_and_refuses_a_changed_plugin() {
-        let (_server, github, cache, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
+        let (_server, github, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
         let target = TempDir::new().unwrap();
         let dir = target.path().join("antithesis");
-        let install = |version: Option<&str>, force| {
-            let args = PluginInstallArgs {
-                target: target.path().to_owned(),
-                version: version.map(|version| version.parse().unwrap()),
-                force,
-            };
-            install(&github, &cache, args)
-        };
+        let install = |version, force| install(&github, args(&target, version, force));
 
         install(Some("0.4.0"), false).await.unwrap();
         assert_eq!(fs::read(dir.join(SKILL)).unwrap(), b"# 0.4.0\n");
@@ -455,15 +449,11 @@ mod tests {
         fs::write(dir.join("notes.md"), "mine").unwrap();
         fs::remove_file(dir.join(SKILL)).unwrap();
         fs::write(dir.join("plugin.json"), r#"{"version": "0.5.0", "x": 1}"#).unwrap();
-        let Err(err) = install(None, false).await else {
-            panic!("a changed plugin is replaced");
-        };
-        let shown = format!("{err:?}");
-        let removed = format!("removed   {SKILL}");
+        let shown = format!("{:?}", install(None, false).await.unwrap_err());
         for line in [
             "added     notes.md",
             "modified  plugin.json",
-            &removed,
+            "removed   skills/antithesis/SKILL.md",
             "--force",
         ] {
             assert!(shown.contains(line), "{shown}");
@@ -479,27 +469,22 @@ mod tests {
 
     #[tokio::test]
     async fn an_install_completes_a_stopped_one() {
-        let (_server, github, cache, _dir) = github_with(&["0.5.0"]).await;
+        let (_server, github, _dir) = github_with(&["0.5.0"]).await;
         let target = TempDir::new().unwrap();
         // The first install stopped after it moved the old plugin away.
         let staging = target.path().join(".antithesis-install");
         fs::create_dir_all(staging.join("old")).unwrap();
         fs::create_dir_all(staging.join("new")).unwrap();
         fs::write(staging.join("new/stale.md"), "stale").unwrap();
-        let args = PluginInstallArgs {
-            target: target.path().to_owned(),
-            version: None,
-            force: false,
-        };
 
-        let installed = install(&github, &cache, args).await.unwrap();
+        let installed = install(&github, args(&target, None, false)).await.unwrap();
         verify(&installed.path, &installed.version, &sums("0.5.0")).unwrap();
         assert!(!staging.exists());
     }
 
     #[tokio::test]
     async fn a_download_that_does_not_match_its_sums_is_not_installed() {
-        let (server, github, cache, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
+        let (server, github, _dir) = github_with(&["0.4.0", "0.5.0"]).await;
         // Release 0.5.0 answers with the tarball of 0.4.0.
         Mock::given(path(
             "/repos/antithesishq/antithesis-plugin/releases/assets/2",
@@ -509,16 +494,10 @@ mod tests {
         .mount(&server)
         .await;
         let target = TempDir::new().unwrap();
-        let args = |version: &str| PluginInstallArgs {
-            target: target.path().to_owned(),
-            version: Some(version.parse().unwrap()),
-            force: false,
-        };
+        let install = |version| install(&github, args(&target, Some(version), false));
 
-        let installed = install(&github, &cache, args("0.4.0")).await.unwrap();
-        let Err(err) = install(&github, &cache, args("0.5.0")).await else {
-            panic!("a wrong tarball is installed");
-        };
+        let installed = install("0.4.0").await.unwrap();
+        let err = install("0.5.0").await.unwrap_err();
         assert!(err.to_string().contains("modified  plugin.json"), "{err}");
         verify(&installed.path, &installed.version, &sums("0.4.0")).unwrap();
     }

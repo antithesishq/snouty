@@ -9,8 +9,7 @@
 //! exception is logs up to a fixed vtime, which never change once the
 //! timeline has passed it and are then cached whatever the headers say (see
 //! `AntithesisApi::get_run_logs`). `snouty plugin` also stores GitHub
-//! releases whatever the headers say, with their `ETag`, and revalidates
-//! them on each use.
+//! releases, with their `ETag`, and revalidates them itself.
 //! An entry expires when its freshness lifetime runs out. The cache never
 //! revalidates: an expired entry is a miss.
 //!
@@ -77,7 +76,7 @@ use uuid::Uuid;
 
 use crate::env;
 use crate::ndjson::{JsonStream, json_lines};
-use crate::settings;
+use crate::settings::{self, Settings};
 use crate::tag::Tagged;
 use crate::util::{create_private_dir, try_remove_file};
 
@@ -120,7 +119,11 @@ const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
 /// `snouty/api-cache-v6` under `XDG_CACHE_HOME` (see
 /// [`settings::cache_dir`]), which this creates with mode 0700. `None`
 /// disables caching.
-pub fn default_dir() -> Option<PathBuf> {
+pub fn default_dir(settings: &Settings) -> Option<PathBuf> {
+    // A maximum size of 0 disables the cache: do not create its directory.
+    if settings.api_cache_max_file_size() == 0 {
+        return None;
+    }
     if let Some(dir) = env::var(API_CACHE_DIR_VAR_NAME).ok().flatten() {
         return Some(PathBuf::from(dir));
     }

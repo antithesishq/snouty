@@ -113,7 +113,7 @@ axum = { version = "0.8.9", default-features = false, features = ["tokio", "http
 gix = { version = "0.91", default-features = false, features = ["sha1"] }
 # `snouty plugin install` reads the plugin's release tarball.
 tar = { version = "0.4.46", default-features = false }
-flate2 = "1.1.11"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 walkdir = "2.5"
 lcov = "0.8.2"
 # Random names for the body files of the API cache.

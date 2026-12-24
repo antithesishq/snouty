@@ -565,8 +565,7 @@ pub struct PluginInstallArgs {
     #[arg(long)]
     pub version: Option<semver::Version>,
 
-    /// Replace the `antithesis` subdirectory even when it is not an unchanged
-    /// release of the plugin
+    /// Replace the `antithesis` subdirectory even when its files differ from a release
     #[arg(long)]
     pub force: bool,
 }

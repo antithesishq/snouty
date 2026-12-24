@@ -7,9 +7,6 @@ snouty puts the plugin in the `antithesis` subdirectory of --target, and creates
 --target when it does not exist. Choose the directory that your agent loads
 plugins or skills from.
 
-Without --version, snouty installs the release that GitHub marks as the latest.
-Use --version to install another release, such as a pre-release.
-
 When the `antithesis` subdirectory exists, snouty replaces it only when it holds
 exactly the files of a release of the plugin. Otherwise, snouty lists the files
 that are modified, added or removed, and changes nothing. Use --force to replace
@@ -33,8 +30,8 @@ Options:
           release
 
       --force
-          Replace the `antithesis` subdirectory even when it is not an unchanged
-          release of the plugin
+          Replace the `antithesis` subdirectory even when its files differ from
+          a release
 
   -h, --help
           Print help (see a summary with '-h')

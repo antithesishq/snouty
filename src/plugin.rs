@@ -25,6 +25,7 @@ use crate::error::user_error;
 use crate::settings::Settings;
 use crate::tag::Tagged;
 use crate::user_agent::user_agent;
+use crate::util::replace_dir;
 
 #[derive(Serialize, Deserialize)]
 struct Release {
@@ -237,7 +238,6 @@ struct Installed {
 /// it again completes it.
 async fn install(github: &GitHub, args: PluginInstallArgs) -> Result<Installed> {
     let dest = args.target.join("antithesis");
-    let exists = fs::symlink_metadata(&dest).is_ok();
     // --force skips the check of the old plugin, so suggest it only when that
     // check fails, not when GitHub cannot be reached.
     let suggest_force = |err: Report| {
@@ -247,7 +247,7 @@ async fn install(github: &GitHub, args: PluginInstallArgs) -> Result<Installed> 
             err.suggestion("re-run with --force to replace it anyway")
         }
     };
-    let previous_version = if exists && !args.force {
+    let previous_version = if !args.force && fs::symlink_metadata(&dest).is_ok() {
         Some(installed_version(&dest).map_err(suggest_force)?)
     } else {
         None
@@ -292,10 +292,7 @@ async fn install(github: &GitHub, args: PluginInstallArgs) -> Result<Installed> 
         tar::Archive::new(GzDecoder::new(&*tarball)).unpack(&new)?;
         verify(&new, &version, &sums)?;
 
-        if exists {
-            fs::rename(&dest, staging.join("old"))?;
-        }
-        fs::rename(&new, &dest)?;
+        replace_dir(&new, &dest)?;
         fs::remove_dir_all(&staging)?;
     }
     Ok(Installed {

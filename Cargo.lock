@@ -3976,6 +3976,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rusqlite",
+ "rustix",
  "rustls",
  "schemars 0.8.22",
  "semver",

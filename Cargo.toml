@@ -115,6 +115,7 @@ gix = { version = "0.91", default-features = false, features = ["sha1"] }
 tar = { version = "0.4.46", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 walkdir = "2.5"
+rustix = { version = "1", features = ["fs"] }
 lcov = "0.8.2"
 # Random names for the body files of the API cache.
 uuid = { version = "1", features = ["v4"] }

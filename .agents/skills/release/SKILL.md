@@ -109,6 +109,9 @@ Do not tag anything yet. The tag belongs on the commit that lands on `main`.
 ### 7. Wait for the PR to Merge
 
 Follow the PR until it merges, as AGENTS.md, section "Pull requests", says.
+When no tool can wake you on the merge, tell the user now that the release
+still needs its tag, and to ask you for step 8 after the merge.
+
 The merge is the user's call: they review the release commit in the PR, and
 the PR merges only after they approve it. Do not merge it yourself.
 

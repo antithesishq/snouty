@@ -100,19 +100,17 @@ Stage only `Cargo.toml`, `snouty-macros/Cargo.toml`, `Cargo.lock`, `server.json`
 chore: Release snouty version X.Y.Z
 ```
 
-Open the PR with the `open-pr` skill, which pushes the branch, writes the
-body, and creates the PR. The body says which version this releases and
-what the changelog section covers. There is no issue to close, so it carries
-no `fixes #` line.
+Push the branch and open the PR, as AGENTS.md, section "Pull requests", says.
+The body says which version this releases and what the changelog section
+covers.
 
 Do not tag anything yet. The tag belongs on the commit that lands on `main`.
 
 ### 7. Wait for the PR to Merge
 
-Watch the PR with the `watch-pr` skill. Fix CI failures and review comments
-as they arrive. The merge is the user's call: they review the release commit
-in the PR, and the PR merges only after they approve it. Do not merge it
-yourself.
+Follow the PR until it merges, as AGENTS.md, section "Pull requests", says.
+The merge is the user's call: they review the release commit in the PR, and
+the PR merges only after they approve it. Do not merge it yourself.
 
 ### 8. Tag the Commit on main
 

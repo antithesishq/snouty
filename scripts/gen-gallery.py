@@ -4434,8 +4434,8 @@ def listed_run_slugs() -> tuple[list[str], list[str], list[str]]:
 # Help stories: render each command's `--help` next to its default output, with
 # rubrics that ask whether the help is informative, clear, concise, consistent,
 # and aligned with what the command actually prints. Commands that mutate state
-# (launch, debug, validate, update, plugin install) or need an interactive arg (completions) are
-# help-only — `args=[]` so nothing is executed.
+# (launch, debug, validate, update, plugin install) or need an interactive arg
+# (completions) are help-only — `args=[]` so nothing is executed.
 # ---------------------------------------------------------------------------
 
 

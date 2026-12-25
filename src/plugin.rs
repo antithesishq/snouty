@@ -28,15 +28,15 @@ use crate::user_agent::user_agent;
 use crate::util::replace_dir;
 
 #[derive(Serialize, Deserialize)]
-struct Release {
-    tag_name: String,
-    assets: Vec<Asset>,
-}
-
-#[derive(Serialize, Deserialize)]
 struct Asset {
     id: u64,
     name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
 }
 
 impl Release {
@@ -46,13 +46,6 @@ impl Release {
             .and_then(|version| version.parse().ok())
             .ok_or_else(|| eyre!("release {tag} is not named v<version>"))
     }
-}
-
-struct GitHub {
-    http: reqwest::Client,
-    api: String,
-    token: Option<String>,
-    cache: ApiCache,
 }
 
 /// `response`, or an error with GitHub's message when its status is one: a
@@ -68,6 +61,13 @@ async fn check_status(response: reqwest::Response) -> Result<reqwest::Response> 
     } else {
         err.note(cut_lines(&message))
     })
+}
+
+struct GitHub {
+    http: reqwest::Client,
+    api: String,
+    token: Option<String>,
+    cache: ApiCache,
 }
 
 impl GitHub {
@@ -226,7 +226,8 @@ fn verify(dir: &Path, version: &Version, sums: &str) -> Result<()> {
 #[derive(Debug, Serialize)]
 struct Installed {
     version: Version,
-    /// The version that the install replaced, when it checked one.
+    /// The version that was in the directory. `None` for a new install, and
+    /// with `--force`, which does not check.
     previous_version: Option<Version>,
     path: PathBuf,
 }
@@ -481,7 +482,7 @@ mod tests {
         let target = TempDir::new().unwrap();
         // The first install stopped after it moved the old plugin away.
         let staging = target.path().join(".antithesis-install");
-        fs::create_dir_all(staging.join("old")).unwrap();
+        fs::create_dir_all(staging.join("new.old")).unwrap();
         fs::create_dir_all(staging.join("new")).unwrap();
         fs::write(staging.join("new/stale.md"), "stale").unwrap();
 

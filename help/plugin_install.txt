@@ -6,6 +6,8 @@ When the `antithesis` subdirectory exists, snouty replaces it only when it holds
 
 Restart your agent to load the new plugin.
 
+With {{ t("--json")? }}, `previous_version` is the version that was in the subdirectory. It equals `version` when the plugin was already installed, and is null for a new install or with {{ t("--force")? }}.
+
 Examples:
   {{ t("snouty plugin install --target ~/agent-plugins")? }}
   {{ t("snouty plugin install --target ./plugins --version 0.3.1")? }}

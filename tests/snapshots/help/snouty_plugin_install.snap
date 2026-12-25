@@ -14,6 +14,10 @@ the subdirectory anyway, and lose the changes.
 
 Restart your agent to load the new plugin.
 
+With --json, `previous_version` is the version that was in the subdirectory. It
+equals `version` when the plugin was already installed, and is null for a new
+install or with --force.
+
 Examples:
   snouty plugin install --target ~/agent-plugins
   snouty plugin install --target ./plugins --version 0.3.1

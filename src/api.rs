@@ -504,14 +504,14 @@ const _: fn(RunStreamNotificationType) = |kind| match kind {
 /// long time. `snouty login` bounds its requests, because it must not hang.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A reqwest builder with a rustls crypto provider installed: aws-lc-rs,
-/// unless another is already installed. reqwest panics on `build` without one,
-/// so every client must start here.
+/// A reqwest builder with the connect timeout, and with a rustls crypto
+/// provider installed: aws-lc-rs, unless another is already installed. reqwest
+/// panics on `build` without one, so every client must start here.
 #[allow(clippy::disallowed_methods)]
 pub fn client_builder() -> reqwest::ClientBuilder {
     // Err means a provider is already installed, which is enough.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    Client::builder()
+    Client::builder().connect_timeout(crate::env::scaled_wait(CONNECT_TIMEOUT))
 }
 
 /// How many times one API call is re-sent before its failure surfaces.
@@ -880,10 +880,7 @@ impl AntithesisApi {
 
         let http = HttpClient::new(settings, verbose)?;
         let cache_dir = match cache {
-            // A maximum size of 0 disables the cache: do not create its
-            // directory.
-            ResponseCache::Default if settings.api_cache_max_file_size() == 0 => None,
-            ResponseCache::Default => api_cache::default_dir(),
+            ResponseCache::Default => api_cache::default_dir(settings),
             ResponseCache::Disabled => None,
             #[cfg(test)]
             ResponseCache::Dir(dir) => Some(dir),
@@ -1914,11 +1911,9 @@ pub(crate) struct HttpClient {
 impl HttpClient {
     pub(crate) fn new(settings: &Settings, verbose: bool) -> Result<Self> {
         let default_headers = default_request_headers()?;
-        // Only a connect timeout (see CONNECT_TIMEOUT): no read or total timeout, so a
-        // slow-but-alive Antithesis request is never aborted no matter how long it runs.
-        let mut builder = client_builder()
-            .default_headers(default_headers)
-            .connect_timeout(CONNECT_TIMEOUT);
+        // No read or total timeout, so a slow-but-alive Antithesis request is
+        // never aborted no matter how long it runs.
+        let mut builder = client_builder().default_headers(default_headers);
 
         if let Some(proxy_address) = settings.https_proxy() {
             let proxy = Proxy::all(proxy_address.clone())
@@ -2251,7 +2246,7 @@ fn query_rejection(message: &str) -> Option<&str> {
 /// Cut each line of `text` to 200 characters, so that an enormous error page
 /// stays a usable note. Each line gets its own cut, because the last line of
 /// a message often carries the reason.
-fn cut_lines(text: &str) -> String {
+pub fn cut_lines(text: &str) -> String {
     const MAX_LEN: usize = 200;
     text.lines()
         .map(|line| match line.char_indices().nth(MAX_LEN) {

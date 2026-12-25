@@ -973,10 +973,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+
+[[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "zlib-rs",
+]
 
 [[package]]
 name = "float-cmp"
@@ -3686,6 +3705,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "serde"
@@ -3919,6 +3942,7 @@ dependencies = [
  "ctor",
  "env_logger",
  "expectrl",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.4",
@@ -3952,6 +3976,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rusqlite",
+ "rustix",
  "rustls",
  "schemars 0.8.22",
  "semver",
@@ -3963,6 +3988,7 @@ dependencies = [
  "snouty-macros",
  "strip-ansi-escapes",
  "syn 3.0.10",
+ "tar",
  "tempfile",
  "testscript-rs",
  "textwrap",
@@ -3973,6 +3999,7 @@ dependencies = [
  "url",
  "uuid",
  "wait-timeout",
+ "walkdir",
  "which",
  "wiremock",
  "zmij",
@@ -4091,6 +4118,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use color_eyre::eyre::{Context, Result};
 use log::debug;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 /// The first error of type `T` in `err`'s source chain, if any.
 pub fn source_error<'a, T: std::error::Error + 'static>(
@@ -88,6 +89,27 @@ pub fn try_remove_file(path: &Path) {
     }
 }
 
+/// Swaps the directories `new` and `dest`, or moves `new` to `dest` when
+/// `dest` does not exist.
+///
+/// The swap is atomic where the filesystem supports it. Elsewhere, a process
+/// that stops partway can leave no `dest`, but never a part of one.
+pub fn replace_dir(new: &Path, dest: &Path) -> io::Result<()> {
+    if renameat_with(CWD, new, CWD, dest, RenameFlags::EXCHANGE).is_ok() {
+        return Ok(());
+    }
+    // `dest` does not exist, or the filesystem cannot swap.
+    let old = new.with_extension("old");
+    match fs::rename(dest, &old) {
+        Ok(()) => {
+            fs::rename(new, dest)?;
+            fs::rename(&old, new)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(new, dest),
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -108,6 +130,20 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         create_private_dir(&dir).unwrap();
         assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[test]
+    fn replace_dir_creates_and_replaces_a_directory() {
+        let tmp = TempDir::new().unwrap();
+        let (new, dest) = (tmp.path().join("new"), tmp.path().join("dest"));
+        for file in ["first", "second"] {
+            fs::create_dir(&new).unwrap();
+            fs::write(new.join(file), b"x").unwrap();
+            replace_dir(&new, &dest).unwrap();
+            assert!(dest.join(file).exists());
+        }
+        assert!(!dest.join("first").exists());
+        assert!(new.join("first").exists());
     }
 
     #[test]

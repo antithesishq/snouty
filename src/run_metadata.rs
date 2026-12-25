@@ -257,7 +257,6 @@ pub async fn post_pending_status(params: &Params) -> Option<Result<String>> {
     };
     let post = async {
         crate::api::client_builder()
-            .connect_timeout(crate::api::CONNECT_TIMEOUT)
             .timeout(STATUS_REQUEST_TIMEOUT)
             .user_agent(crate::user_agent::user_agent())
             .build()?

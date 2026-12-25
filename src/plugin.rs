@@ -84,7 +84,7 @@ impl GitHub {
             )
         };
         let token = env::var(tokens[0])?.or(env::var(tokens[1])?);
-        let http = client_builder(settings)?.user_agent(user_agent()).build()?;
+        let http = client_builder().user_agent(user_agent()).build()?;
         let cache = ApiCache::new(
             api_cache::default_dir(settings),
             settings.api_cache_max_file_size(),

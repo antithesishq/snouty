@@ -169,7 +169,7 @@ pub fn select_settings(
         return Ok(None);
     }
     // Docker shows only the message of an error, so it names the next step.
-    let credential = AuthenticationInfo::find_ambient(&settings)?.ok_or_else(|| {
+    let credential = AuthenticationInfo::find_ambient()?.ok_or_else(|| {
         user_error(format!(
             "no credential found; {}",
             crate::auth::no_credentials_suggestion(crate::auth::in_github_actions())
@@ -298,7 +298,6 @@ mod tests {
             .mount(&server)
             .await;
         let auth = AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
-            crate::testutils::test_client(),
             format!("{}/token?api-version=2.0", server.uri()),
             FAKE_OIDC_REQUEST_TOKEN.to_owned(),
         ));

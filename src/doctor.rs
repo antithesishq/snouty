@@ -503,7 +503,7 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
 
     // Authentication (synchronous-only by design).
     let github_actions = crate::auth::in_github_actions();
-    let in_use = match AuthenticationInfo::available_ambient_credentials(settings) {
+    let in_use = match AuthenticationInfo::available_ambient_credentials() {
         Ok(sources) => {
             checks.extend(authn_checks(&sources, github_actions));
             sources.into_iter().next()
@@ -1020,7 +1020,6 @@ mod tests {
     fn oidc_source() -> SourcedCredential {
         from_env(
             AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
-                crate::testutils::test_client(),
                 "http://127.0.0.1:1/token".to_owned(),
                 FAKE_OIDC_REQUEST_TOKEN.to_owned(),
             )),
@@ -1378,7 +1377,9 @@ mod tests {
 
     #[tokio::test]
     async fn version_unreachable_names_the_host_and_includes_the_error() {
-        let refused = crate::testutils::test_client()
+        let refused = crate::api::client_builder()
+            .build()
+            .unwrap()
             .get("http://127.0.0.1:1")
             .send()
             .await
@@ -1446,7 +1447,6 @@ mod tests {
             (
                 vec![env(AuthenticationInfo::GithubActionsOidc(
                     GithubActionsOidcToken::new(
-                        crate::testutils::test_client(),
                         "http://127.0.0.1:1/token".to_owned(),
                         FAKE_OIDC_REQUEST_TOKEN.to_owned(),
                     ),

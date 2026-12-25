@@ -1,7 +1,7 @@
 # HTTPS proxy support
 #
 # When ANTITHESIS_HTTPS_PROXY (or the `https_proxy` setting) is set, snouty
-# routes its requests through that proxy. It builds the client with
+# routes API requests through that proxy. It builds the client with
 # `Proxy::all`, so both http and https targets are proxied.
 #
 # The behavioral steps drive an in-process mock: `mock-proxy` starts the mock

@@ -15,7 +15,6 @@ use crate::params::{
     VCS_PREFIX, VCS_REPO_BRANCH, VCS_REPO_NAME, VCS_REPO_OWNER, VCS_REPO_TYPE, VCS_VERSION_ID,
     VCS_VERSION_LINK,
 };
-use crate::settings::Settings;
 
 const GITHUB_TOKEN_VAR_NAME: &str = "ANTITHESIS_GITHUB_TOKEN";
 
@@ -249,7 +248,7 @@ fn read_github_actions(
 /// state when the run ends. Returns the context of the status. Each test
 /// name gets its own context, so two tests on one commit do not replace each
 /// other's status.
-pub async fn post_pending_status(params: &Params, settings: &Settings) -> Option<Result<String>> {
+pub async fn post_pending_status(params: &Params) -> Option<Result<String>> {
     let url = params.get(ANT_GITHUB_CALLBACK_URL)?;
     let token = params.get(ANT_GITHUB_TOKEN)?;
     let context = match params.get(ANT_TEST_NAME) {
@@ -257,7 +256,7 @@ pub async fn post_pending_status(params: &Params, settings: &Settings) -> Option
         None => STATUS_CONTEXT.to_owned(),
     };
     let post = async {
-        crate::api::client_builder(settings)?
+        crate::api::client_builder()
             .timeout(STATUS_REQUEST_TIMEOUT)
             .user_agent(crate::user_agent::user_agent())
             .build()?

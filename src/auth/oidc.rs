@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::{
     AuthenticationInfo, CredentialSource, SourcedCredential, claims::try_get_expiry_from_jwt,
 };
-use crate::{env, settings::Settings, tag::Tag};
+use crate::{env, tag::Tag};
 
 /// The next step when the tenant rejects a GitHub Actions OIDC token. The
 /// job already holds `id-token: write`, because it got the token.
@@ -26,15 +26,12 @@ pub(super) const OIDC_TOKEN_VAR_NAME: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 const OIDC_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl AuthenticationInfo {
-    pub(super) fn try_from_github_actions_environment(
-        settings: &Settings,
-    ) -> Result<Option<SourcedCredential>> {
+    pub(super) fn try_from_github_actions_environment() -> Result<Option<SourcedCredential>> {
         if let Some(actions_id_request_token) = env::var(OIDC_TOKEN_VAR_NAME)?
             && let Some(actions_id_url) = env::var(OIDC_URL_VAR_NAME)?
         {
             return Ok(Some(
                 Self::GithubActionsOidc(GithubActionsOidcToken::new(
-                    crate::api::client_builder(settings)?.build()?,
                     actions_id_url,
                     actions_id_request_token,
                 ))
@@ -54,9 +51,6 @@ impl AuthenticationInfo {
 /// token.
 #[derive(Clone)]
 pub struct GithubActionsOidcToken {
-    /// Not the API client, which adds `ANTITHESIS_EXTRA_HEADERS` to each
-    /// request: those headers must not go to GitHub.
-    client: reqwest::Client,
     url: String,
     request_token: String,
     /// Never held across an `await`: a refresh fetches with no lock held,
@@ -85,9 +79,8 @@ impl std::fmt::Debug for GithubActionsOidcToken {
 }
 
 impl GithubActionsOidcToken {
-    pub(crate) fn new(client: reqwest::Client, url: String, request_token: String) -> Self {
+    pub(crate) fn new(url: String, request_token: String) -> Self {
         Self {
-            client,
             url,
             request_token,
             fetched: Arc::default(),
@@ -122,9 +115,7 @@ impl GithubActionsOidcToken {
     /// every clone. Concurrent refreshes each fetch, and the last to finish
     /// sets the token: a fetch is idempotent and costs nothing.
     pub(crate) async fn refresh(&self) -> Result<()> {
-        let token =
-            fetch_github_actions_oidc_credentials(&self.client, &self.url, &self.request_token)
-                .await?;
+        let token = fetch_github_actions_oidc_credentials(&self.url, &self.request_token).await?;
         let expires_at = try_get_expiry_from_jwt(&token);
         *self.fetched.write().unwrap_or_else(PoisonError::into_inner) =
             Some(FetchedToken { token, expires_at });
@@ -143,7 +134,6 @@ impl GithubActionsOidcToken {
 /// process environment (which would race other tests under threaded
 /// `cargo test`).
 async fn fetch_github_actions_oidc_credentials(
-    client: &reqwest::Client,
     actions_id_url: &str,
     actions_id_request_token: &str,
 ) -> Result<String> {
@@ -152,9 +142,11 @@ async fn fetch_github_actions_oidc_credentials(
         value: String,
     }
 
+    let client = crate::api::client_builder()
+        .timeout(OIDC_REQUEST_TIMEOUT)
+        .build()?;
     let response = client
         .get(actions_id_url)
-        .timeout(OIDC_REQUEST_TIMEOUT)
         .query(&[("audience", "antithesis")])
         .bearer_auth(actions_id_request_token)
         .send()
@@ -219,7 +211,6 @@ mod tests {
     use super::*;
     use crate::testutils::auth::{jwt_expiring_in, jwt_with_claims};
     use crate::testutils::fake_secrets::{FAKE_OIDC_REQUEST_TOKEN, FAKE_OIDC_TOKEN};
-    use crate::testutils::test_client;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::mpsc::{self, Receiver};
@@ -311,13 +302,9 @@ mod tests {
             let (url, requests) =
                 spawn_oidc_token_server(path_and_query, "200 OK", &oidc_token_body());
 
-            let token = fetch_github_actions_oidc_credentials(
-                &test_client(),
-                &url,
-                FAKE_OIDC_REQUEST_TOKEN,
-            )
-            .await
-            .unwrap();
+            let token = fetch_github_actions_oidc_credentials(&url, FAKE_OIDC_REQUEST_TOKEN)
+                .await
+                .unwrap();
 
             assert_eq!(token, FAKE_OIDC_TOKEN);
 
@@ -345,10 +332,9 @@ mod tests {
             r#"{"message":"bad credentials"}"#,
         );
 
-        let err =
-            fetch_github_actions_oidc_credentials(&test_client(), &url, FAKE_OIDC_REQUEST_TOKEN)
-                .await
-                .unwrap_err();
+        let err = fetch_github_actions_oidc_credentials(&url, FAKE_OIDC_REQUEST_TOKEN)
+            .await
+            .unwrap_err();
         assert_eq!(
             err.to_string(),
             "failed to get a GitHub Actions OIDC token: the GitHub Actions token endpoint answered 403 Forbidden: bad credentials"
@@ -374,7 +360,6 @@ mod tests {
             .mount(&server)
             .await;
         fetch_github_actions_oidc_credentials(
-            &test_client(),
             &format!("{}/token", server.uri()),
             FAKE_OIDC_REQUEST_TOKEN,
         )
@@ -411,10 +396,9 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
                 .unwrap();
         });
-        let err =
-            fetch_github_actions_oidc_credentials(&test_client(), &url, FAKE_OIDC_REQUEST_TOKEN)
-                .await
-                .unwrap_err();
+        let err = fetch_github_actions_oidc_credentials(&url, FAKE_OIDC_REQUEST_TOKEN)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string()
                 .contains("the request to the GitHub Actions token endpoint failed"),
@@ -448,7 +432,6 @@ mod tests {
             .mount(&server)
             .await;
         let auth = AuthenticationInfo::GithubActionsOidc(GithubActionsOidcToken::new(
-            test_client(),
             format!("{}/token?api-version=2.0", server.uri()),
             FAKE_OIDC_REQUEST_TOKEN.to_owned(),
         ));
@@ -461,7 +444,7 @@ mod tests {
     async fn header_for_one_request(auth: &AuthenticationInfo) -> String {
         if auth.expired() {
             // The OIDC refresh calls neither the API client nor the API.
-            auth.refresh(&test_client(), "http://unused.invalid")
+            auth.refresh(&crate::testutils::test_client(), "http://unused.invalid")
                 .await
                 .unwrap();
         }

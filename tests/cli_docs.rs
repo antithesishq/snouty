@@ -105,20 +105,6 @@ fn docs_download_failure_notes_the_status() {
 }
 
 #[test]
-fn docs_update_goes_through_the_proxy() {
-    let cache_dir = TempDir::new().unwrap();
-    // Only the proxy, which is the docs server here, resolves the host.
-    let proxy = MockDocsServer::start();
-    set_docs_cache_env(&mut snouty(), &cache_dir)
-        .env("ANTITHESIS_DOCS_URL", "http://docs.invalid")
-        .env("ANTITHESIS_HTTPS_PROXY", proxy.url())
-        .args(["docs", "search", "docker"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("/docs/guides/docker_basics/"));
-}
-
-#[test]
 fn docs_update_that_never_connects_times_out_and_uses_cache() {
     let cache_dir = TempDir::new().unwrap();
     let mock_server = MockDocsServer::start();

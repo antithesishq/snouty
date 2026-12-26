@@ -5,10 +5,11 @@
 //! [`CachePolicy::from_headers`]). The live API grants one only for a
 //! resource that can no longer change — a terminal run's detail, its logs,
 //! and a finished build's logs — and sends `no-cache` for everything else
-//! (observed on the antithesis-orbitinghail tenant, release 67.0). The one
-//! exception is logs up to a fixed vtime, which never change once the
-//! timeline has passed it and are then cached whatever the headers say (see
-//! `AntithesisApi::get_run_logs`).
+//! (observed on the antithesis-orbitinghail tenant, release 67.0). Two
+//! kinds of entry do not follow the headers. Logs up to a fixed vtime never
+//! change once the timeline has passed it, and are then cached (see
+//! `AntithesisApi::get_run_logs`). `snouty plugin` stores GitHub releases with
+//! their `ETag`, and revalidates them itself.
 //! An entry expires when its freshness lifetime runs out. The cache never
 //! revalidates: an expired entry is a miss.
 //!
@@ -75,7 +76,7 @@ use uuid::Uuid;
 
 use crate::env;
 use crate::ndjson::{JsonStream, json_lines};
-use crate::settings;
+use crate::settings::{self, Settings};
 use crate::tag::Tagged;
 use crate::util::{create_private_dir, try_remove_file};
 
@@ -118,7 +119,11 @@ const API_CACHE_DIR_VAR_NAME: &str = "SNOUTY_API_CACHE_DIR";
 /// `snouty/api-cache-v6` under `XDG_CACHE_HOME` (see
 /// [`settings::cache_dir`]), which this creates with mode 0700. `None`
 /// disables caching.
-pub fn default_dir() -> Option<PathBuf> {
+pub fn default_dir(settings: &Settings) -> Option<PathBuf> {
+    // A maximum size of 0 disables the cache: do not create its directory.
+    if settings.api_cache_max_file_size() == 0 {
+        return None;
+    }
     if let Some(dir) = env::var(API_CACHE_DIR_VAR_NAME).ok().flatten() {
         return Some(PathBuf::from(dir));
     }
@@ -820,7 +825,6 @@ impl ApiCache {
     }
 
     /// [`Self::store_value`], with `metadata` beside the value.
-    #[cfg_attr(not(test), expect(dead_code, reason = "snouty plugin uses it"))]
     pub async fn store_value_with_metadata<T: Serialize>(
         &self,
         key: &CacheKey,

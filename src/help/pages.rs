@@ -88,6 +88,9 @@ help_pages! {
     Doctor => "doctor.txt", ["doctor"];
     Version => "version.txt", ["version"];
     Update => "update.txt", ["update"];
+    Plugin => "plugin.txt", ["plugin"];
+    PluginVersion => "plugin_version.txt", ["plugin", "version"];
+    PluginInstall => "plugin_install.txt", ["plugin", "install"];
     Docs => "docs.txt", ["docs"];
     Login => "login.txt", ["login"];
     Settings => "settings.txt", ["settings"];

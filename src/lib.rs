@@ -22,6 +22,7 @@ pub mod login;
 pub mod mcp;
 pub mod ndjson;
 pub mod params;
+pub mod plugin;
 pub mod process;
 pub mod registry;
 pub mod render;

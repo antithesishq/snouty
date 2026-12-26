@@ -281,7 +281,7 @@ break the logic (a branch, a condition, a request field), not a string.
   module doc tells how to add one.
 - A test does not wait out a fixed time. Pause the tokio clock
   (`start_paused`) in a unit test. For a wait inside the binary, set
-  `SNOUTY_TEST_SECOND_MS`, which shortens the retry backoff, the docs connect
+  `SNOUTY_TEST_SECOND_MS`, which shortens the retry backoff, the connect
   timeout, the OAuth request timeout and the MCP progress interval.
 - The binary reads two test-only variables, both in `src/env.rs`:
   `SNOUTY_TEST_SECOND_MS`, and `SNOUTY_TEST_DOCTOR_ASK_REGISTRY`, which makes

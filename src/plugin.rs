@@ -100,7 +100,7 @@ impl GitHub {
         })
     }
 
-    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+    fn make_get_request(&self, path: &str) -> reqwest::RequestBuilder {
         let request = self.http.get(format!(
             "{}/repos/antithesishq/antithesis-plugin/{path}",
             self.api
@@ -115,7 +115,7 @@ impl GitHub {
     async fn release(&self, version: Option<&Version>) -> Result<Release> {
         let key = self.cache.key("plugin_release", &version);
         let cached = self.cache.lookup_with_metadata::<Release>(&key).await;
-        let mut request = self.get(&match version {
+        let mut request = self.make_get_request(&match version {
             Some(version) => format!("releases/tags/v{version}"),
             None => "releases/latest".to_owned(),
         });
@@ -131,9 +131,7 @@ impl GitHub {
         if response.status() == StatusCode::NOT_FOUND
             && let Some(version) = version
         {
-            return Err(user_error(format!(
-                "antithesis plugin {version} has no release"
-            )));
+            return Err(user_error(format!("antithesis plugin {version} not found")));
         }
         let response = check_status(response).await?;
         let etag = response
@@ -159,7 +157,7 @@ impl GitHub {
             .find(|asset| asset.name == name)
             .ok_or_else(|| user_error(format!("release {tag} has no {name}")))?;
         let request = self
-            .get(&format!("releases/assets/{}", asset.id))
+            .make_get_request(&format!("releases/assets/{}", asset.id))
             .header(ACCEPT, "application/octet-stream");
         check_status(request.send().await?).await
     }

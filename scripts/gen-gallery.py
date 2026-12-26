@@ -31,7 +31,8 @@ There are five kinds of story:
     or launches one. The run stories take about 25 minutes. `--no-run` leaves
     them out. When the gallery fails after it launched a run, it cancels the
     run. The `settings-invalid-*` stories seed a settings file or variable
-    that snouty cannot use, and need no API.
+    that snouty cannot use, and need no API. The `plugin-install*` stories
+    install the plugin from its real GitHub releases, and need no tenant.
   * help stories — capture `snouty <cmd> --help` next to that command's default
     output (slugs like `help-runs-properties`) and judge whether the help is
     informative, clear, concise, consistent, and *aligned* with what the command
@@ -2004,6 +2005,9 @@ class Story:
     # as a wait for the live run to reach a state, so that other stories need
     # not wait for it.
     before: Callable[[Snouty], None] | None = None
+    # Work in the throwaway home of an `isolate_config` story, which is also the
+    # working directory of `args`, before the story runs them.
+    setup: Callable[[Snouty, Path], None] | None = None
     # The story starts real containers (a live `snouty validate` sample), as
     # opposed to the static checks that fail before any container starts. All
     # validate stories require a container runtime (see `ensure_validate_runtime`);
@@ -5887,13 +5891,102 @@ def build_settings_error_stories() -> list[Story]:
     ]
 
 
+# The first plugin release that `snouty plugin install` can install.
+FIRST_PLUGIN_VERSION = "0.3.1"
+
+
+def install_plugin(sn: Snouty, home: Path, *args: str) -> None:
+    result = sn.run(["plugin", "install", "--target", "plugins", *args], cwd=home)
+    if not result.ok:
+        raise GalleryError(f"cannot install the plugin: {result.combined}")
+
+
+def install_changed_plugin(sn: Snouty, home: Path) -> None:
+    install_plugin(sn, home)
+    plugin = home / "plugins" / "antithesis"
+    with (plugin / "skills" / "antithesis" / "SKILL.md").open("a") as skill:
+        skill.write("\nAlways use the staging tenant.\n")
+    (plugin / "notes.md").write_text("my notes\n")
+    (plugin / "assets" / "logo.svg").unlink()
+
+
+def build_plugin_stories() -> list[Story]:
+    def story(
+        slug: str,
+        title: str,
+        goal: str,
+        judge: str,
+        check: Callable[[StoryRun, Registry], tuple[bool, str]],
+        setup: Callable[[Snouty, Path], None] | None = None,
+    ) -> Story:
+        return Story(
+            slug,
+            title,
+            goal,
+            judge,
+            ["plugin", "install", "--target", "plugins"],
+            check,
+            json_capable=False,
+            isolate_config=True,
+            setup=setup,
+        )
+
+    return [
+        story(
+            "plugin-install",
+            "Install the plugin for the first time",
+            "My agent loads plugins from ./plugins, which does not exist yet. I install the "
+            "Antithesis plugin there.",
+            "A short log names each step as it starts. The last line says which version is "
+            "installed, and in which directory. Exit 0.",
+            succeeds_with(
+                "Downloading antithesis plugin",
+                "Installed antithesis plugin",
+                "in plugins/antithesis",
+            ),
+        ),
+        story(
+            "plugin-install-upgrade",
+            "Upgrade the plugin",
+            f"I installed version {FIRST_PLUGIN_VERSION} of the plugin some time ago and did "
+            "not change it. I run the same command to get the latest version.",
+            "The log says that snouty checks the installed copy for changes. The last line "
+            "names the old version, the new version and the directory. Exit 0.",
+            succeeds_with(
+                f"Checking the installed antithesis plugin {FIRST_PLUGIN_VERSION}",
+                f"Updated antithesis plugin {FIRST_PLUGIN_VERSION} to",
+            ),
+            lambda sn, home: install_plugin(
+                sn, home, "--version", FIRST_PLUGIN_VERSION
+            ),
+        ),
+        story(
+            "plugin-install-changed",
+            "Install over a plugin that I changed",
+            "I edited the plugin's skill, added a file of notes and deleted the logo. Then I "
+            "run the install again, and forget about my changes.",
+            "snouty changes nothing. The error lists the modified, added and removed files, "
+            "so that I can see what I would lose, and says that --force replaces the plugin "
+            "anyway. Exit 1.",
+            fails_with(
+                "modified skills/antithesis/SKILL.md",
+                "added notes.md",
+                "removed assets/logo.svg",
+                "re-run with --force",
+            ),
+            install_changed_plugin,
+        ),
+    ]
+
+
 def build_offline_stories() -> list[Story]:
-    """The TTY, mock tenant and settings error stories, which need no external
-    dependencies."""
+    """The stories that need no tenant and no container runtime. Only the
+    plugin stories need the network."""
     return [
         *build_tty_stories(),
         *build_mock_tenant_stories(),
         *build_settings_error_stories(),
+        *build_plugin_stories(),
     ]
 
 
@@ -6206,6 +6299,8 @@ def _run_isolated_story(sn: Snouty, story: Story) -> StoryRun:
     home = Path(tempfile.mkdtemp(prefix="snouty-gallery-config."))
     try:
         _write_seed_files(home, story.seed_files)
+        if story.setup is not None:
+            story.setup(sn, home)
 
         env = {
             **(story.env or {}),
@@ -6482,13 +6577,24 @@ def main() -> int:
             guard = LaunchGuard.for_tenant(sn)
             regular += build_stories(disc, guard)
         regular += [s for s in validate_stories if s not in early]
-        # The offline and MCP tool help stories need no external dependencies,
-        # so they always run.
+        # The offline and MCP tool help stories need no tenant, so they always
+        # run.
         regular += build_offline_stories()
         regular += mcp_stories
         if run is None:
             regular.append(modules_help_story(None))
         regular = [s for s in regular if selected(s.slug)]
+        upgrade = next((s for s in regular if s.slug == "plugin-install-upgrade"), None)
+        if (
+            upgrade is not None
+            and sn.run(["plugin", "version"]).stdout.strip() == FIRST_PLUGIN_VERSION
+        ):
+            print(
+                f"  no plugin upgrade story: {FIRST_PLUGIN_VERSION} is still the latest "
+                "plugin release",
+                file=sys.stderr,
+            )
+            regular.remove(upgrade)
 
         # Capture concurrently (subprocess + API roundtrips dominate), preserving
         # story order in the results list. Checks are then evaluated serially in

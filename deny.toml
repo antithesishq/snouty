@@ -61,9 +61,9 @@ skip = [
     # headers 0.4 and wiremock 0.6 are on base64 0.22; snouty and reqwest are
     # on 0.23.
     { crate = "base64@0.22", reason = "headers and wiremock" },
-    # jsonschema, up to 0.60, depends on ahash 0.8, which is on getrandom 0.3.
+    # jsonschema 0.61, under progenitor at build time, is on getrandom 0.3.
     # r-efi is getrandom's UEFI backend, so it splits with it.
-    { crate = "getrandom@0.3", reason = "ahash 0.8, under jsonschema" },
+    { crate = "getrandom@0.3", reason = "jsonschema 0.61" },
     { crate = "r-efi@5", reason = "getrandom 0.3" },
     { crate = "hashbrown@0.16", reason = "clru 0.6, under gix-pack" },
     # Proc-macro crates are moving from syn 2 to 3. Both run only at build
@@ -87,12 +87,13 @@ skip = [
     { crate = "parking_lot_core@0.9", reason = "parking_lot 0.12" },
     { crate = "lock_api@0.4", reason = "parking_lot 0.12" },
     { crate = "redox_syscall@0.5", reason = "parking_lot_core 0.9" },
-    # snouty is on jsonschema 0.64. progenitor 0.17.1, the latest, reaches
+    # snouty is on jsonschema 0.66. progenitor 0.17.1, the latest, reaches
     # jsonschema 0.61 through typify 0.10 and typespace 0.1, at build time only.
     { crate = "jsonschema@0.61", reason = "typespace, under progenitor at build time" },
     { crate = "jsonschema-regex@0.61", reason = "jsonschema 0.61" },
     { crate = "jsonschema-value@0.61", reason = "jsonschema 0.61" },
     { crate = "referencing@0.61", reason = "jsonschema 0.61" },
+    { crate = "fancy-regex@0.20", reason = "jsonschema 0.61" },
     # process-wrap 11.1, under rmcp, is on windows 0.101 and windows-link 0.101.
     # windows-sys 0.61, backtrace, jiff, jni and parking_lot_core, all the
     # latest, are on windows-link 0.2.

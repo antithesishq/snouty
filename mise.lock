@@ -111,26 +111,26 @@ url = "https://github.com/foresterre/cargo-msrv/releases/download/v0.19.6/cargo-
 url_api = "https://api.github.com/repos/foresterre/cargo-msrv/releases/assets/664130506"
 
 [[tools."github:github/gh-aw"]]
-version = "1.4.8"
+version = "1.4.15"
 backend = "github:github/gh-aw"
-specifiers = ["1.4.8"]
+specifiers = ["1.4.15"]
 
 [tools."github:github/gh-aw"."platforms.linux-x64"]
-checksum = "sha256:706ecc3eb412d19e0fa4059c87bf8e18c945e61d1e599792697e76886a567826"
-url = "https://github.com/github/gh-aw/releases/download/v1.4.8/linux-amd64"
-url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/835388020"
+checksum = "sha256:8ed3ea348b26f8d52b86aae748f159b31f4079b7d4520850afba6dbb63b08a94"
+url = "https://github.com/github/gh-aw/releases/download/v1.4.15/linux-amd64"
+url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/896661285"
 provenance = "github-attestations"
 
 [tools."github:github/gh-aw"."platforms.macos-arm64"]
-checksum = "sha256:54e848b426e22953406808571acda1def0113596bb5b667474675a698609d2f2"
-url = "https://github.com/github/gh-aw/releases/download/v1.4.8/darwin-arm64"
-url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/835387904"
+checksum = "sha256:300211f424a7ae4885094329eaa79032ddbee3ee236868a1222f611b4ed45a41"
+url = "https://github.com/github/gh-aw/releases/download/v1.4.15/darwin-arm64"
+url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/896660915"
 provenance = "github-attestations"
 
 [tools."github:github/gh-aw"."platforms.macos-x64"]
-checksum = "sha256:b0ade2f3e3668b0df8b426b11802140e8442bfc205714f0f7828fe3bfa75c21a"
-url = "https://github.com/github/gh-aw/releases/download/v1.4.8/darwin-amd64"
-url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/835387908"
+checksum = "sha256:bed0020f95a24d97cb4a930b6c3247302c258a637d30b87316fc837666b45e70"
+url = "https://github.com/github/gh-aw/releases/download/v1.4.15/darwin-amd64"
+url_api = "https://api.github.com/repos/github/gh-aw/releases/assets/896660913"
 provenance = "github-attestations"
 
 [[tools."github:modelcontextprotocol/registry"]]

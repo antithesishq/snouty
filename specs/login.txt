@@ -282,11 +282,11 @@ isolate-home env_password
 stderr 'snouty no longer accepts a username and password'
 stderr -literal 'unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD'
 
-# A tenant that does not report its registry can answer 403 for the endpoint
-# with a valid credential. Login accepts the credential, takes --registry,
+# Release 66 answers 403 for the registry endpoint with a valid credential.
+# Login accepts the credential, takes --registry,
 # and then keeps the saved registry.
 isolate-home registry_forbidden
-mock-server -release 67.0 403 '{"message":"Forbidden"}'
+mock-server -release 66.0 403 '{"message":"Forbidden"}'
 set-env ANTITHESIS_API_KEY ${FAKE_API_KEY_A}
 env ANTITHESIS_TENANT=
 snouty login --tenant spec-tenant --registry registry.example.com/acme

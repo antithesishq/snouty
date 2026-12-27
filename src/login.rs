@@ -502,7 +502,7 @@ impl<'a> TenantUrl<'a> {
 /// can replace.
 ///
 /// The registry endpoint cannot check the credential: release 66 answers 403
-/// to a valid credential when the tenant has no registry.
+/// for it with a valid credential.
 async fn fetch_registry(
     settings: &Settings,
     tenant_url: &TenantUrl<'_>,
@@ -2208,8 +2208,8 @@ mod tests {
         Ok(())
     }
 
-    /// A tenant with no registry can answer 403 for the registry endpoint with
-    /// a valid credential. Login accepts the credential and asks for the
+    /// A 403 for the registry endpoint, as release 66 answers, does not reject
+    /// the credential that `/api/version` accepted. Login asks for the
     /// registry, offering the saved one.
     #[tokio::test]
     async fn login_asks_for_the_registry_when_the_tenant_does_not_report_it() -> Result<()> {

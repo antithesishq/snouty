@@ -27,6 +27,8 @@ engine:
 timeout-minutes: 45
 
 tools:
+  # Removes `Write` and blocks `Edit` in the checkout. `Edit` still works under
+  # /tmp, where the agent writes its step summary.
   edit: false
   bash: [cat, grep, head, tail, wc, ls, jq, "git log:*", "git blame:*", "git show:*"]
   github:
@@ -510,8 +512,9 @@ Title each issue `<file>:<line>: <what changed>`, for example
 
 ## Summary
 
-Write a short summary to `/tmp/gh-aw/agent-step-summary.md`, which becomes the
-run's step summary: the release, how many comments you checked, and for each
-one whether it holds, is stale (with the issue or comment you filed), or could
-not be checked and why. If you file no issue and no comment, call the `noop`
-tool with that summary.
+Before you finish, write a short summary to `/tmp/gh-aw/agent-step-summary.md`,
+which becomes the run's step summary: the release, how many comments you
+checked, and for each one whether it holds, is stale (with the issue or comment
+you filed), or could not be checked and why. Write it with the `Edit` tool and
+an empty `old_string`; there is no `Write` tool. If you file no issue and no
+comment, also call the `noop` tool with that summary.

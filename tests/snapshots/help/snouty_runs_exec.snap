@@ -23,9 +23,7 @@ for a larger vtime. --timeout does not apply to the time it takes to rewarm a
 moment. Find a moment with `runs properties --detail`, `runs search`, or
 `runs events`.
 
-The script executes on the host, or in the container that --container names. The
-command needs tenant release 64.0 or newer; `snouty doctor` reports the tenant
-release.
+The script executes on the host, or in the container that --container names.
 
 Without --events, the script's stdout and stderr stream to snouty's stdout and
 stderr. With --events, snouty prints every event of the timeline to stdout while

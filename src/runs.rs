@@ -19,9 +19,9 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, Unit, ZonedDateTime};
 
 use crate::api::{
-    AntithesisApi, Event, EventProperty, ExecOutput, ExecRequest, MIN_STREAM_RELEASE, Moment,
-    NonEventProperty, Property, PropertyStatus, RewarmSource, RunDetail, RunStatus, RunSummary,
-    RunsFilterOptions, SearchLimit, SearchMode,
+    AntithesisApi, Event, EventProperty, ExecOutput, ExecRequest, Moment, NonEventProperty,
+    Property, PropertyStatus, RewarmSource, RunDetail, RunStatus, RunSummary, RunsFilterOptions,
+    SearchLimit, SearchMode,
 };
 use crate::cli::{RunsCommands, RunsListArgs, RunsSearchArgs, WaitUntil};
 use crate::error::{api_error_message, api_error_status, user_error};
@@ -542,8 +542,6 @@ async fn cmd_runs_cancel(
                 .suggestion(format!(
                     "see the run's final status with `snouty runs show {run_id}`"
                 )),
-            // A tenant older than MIN_CANCEL_RELEASE has no cancel endpoint
-            // and answers 404 for a real run, so probe the run.
             _ => explain_run_scoped_error(&api, run_id, err).await,
         });
     }
@@ -1637,16 +1635,11 @@ async fn cmd_runs_stream(
 /// `runs stream`. The server answers 404 until the run's stream opens,
 /// minutes after the run reports that it is ready (observed on the
 /// antithesis-orbitinghail tenant, release 65.3: ready at 73 s, stream at
-/// 241 s). A tenant before release 65.3 has no stream route and answers 404
-/// for every run; the run ID names the release that created the run.
+/// 241 s).
 const STREAM_RETRY: RetryPolicy = RetryPolicy {
     needs: Needs::Live,
     waiting: "waiting for the run's stream to open",
-    decide: |run, err| {
-        RetryDecision::retry_if(
-            api_error_status(err) == Some(404) && run.created_on_or_after(MIN_STREAM_RELEASE),
-        )
-    },
+    decide: |_, err| RetryDecision::retry_if(api_error_status(err) == Some(404)),
 };
 
 /// Open the run's status stream, and wait while the run has none yet.
@@ -1673,16 +1666,8 @@ fn explain_stream_error(
     run: &RunDetail,
     err: color_eyre::eyre::Report,
 ) -> color_eyre::eyre::Report {
-    if api_error_status(&err) != Some(404) {
-        return err;
-    }
-    let run_id = &run.run_id;
-    if !run.created_on_or_after(MIN_STREAM_RELEASE) {
-        let (major, minor) = MIN_STREAM_RELEASE;
-        user_error(format!("run {run_id} has no status stream")).note(format!(
-            "streaming needs a run created on release {major}.{minor} or later"
-        ))
-    } else if run.status.is_terminal() {
+    if api_error_status(&err) == Some(404) && run.status.is_terminal() {
+        let run_id = &run.run_id;
         user_error(format!(
             "run {run_id} has finished, and has no status stream"
         ))
@@ -5787,27 +5772,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_run_from_before_the_stream_release_is_an_error() {
-            let server = MockServer::start().await;
-            let run_id = "0df9ac1f5155c14f88ea41f5ad503e07-64-0";
-            let mut body = run_body("in_progress");
-            body["run_id"] = json!(run_id);
-            mount_get_run_bodies(&server, vec![body]).await;
-            mount_stream(&server, run_id, u64::MAX).await;
-            let api = test_api(&server.uri());
-
-            let err = open_run_stream(&api, run_id, &[], FAST_POLL)
-                .await
-                .err()
-                .unwrap();
-
-            assert_eq!(
-                err.to_string(),
-                format!("run {run_id} has no status stream")
-            );
-        }
-
-        #[tokio::test]
         async fn a_finished_run_without_a_stream_is_an_error() {
             let server = MockServer::start().await;
             mount_get_run_statuses(&server, &["completed"]).await;
@@ -6145,37 +6109,11 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn search_404_names_the_release_for_an_old_run() {
-            let run_id = crate::testutils::MOCK_OLD_RELEASE_RUN;
+        async fn search_retries_a_404_while_the_run_is_ready() {
             let server = MockServer::start().await;
-            // A run from before release 64.0 has no sub-status, so it is
-            // ready while in progress.
-            let mut body = run_body("in_progress");
-            body["run_id"] = json!(run_id);
-            mount_get_run_bodies(&server, vec![body]).await;
-            mount_count(&server, run_id, false).await;
-            let api = test_api(&server.uri());
-
-            let err = count_when_ready(&api, run_id).await.unwrap_err();
-
-            assert_eq!(api_error_status(&err), Some(404));
-            let report = format!("{err:?}");
-            assert!(
-                report.contains("tenant releases before 62.2 do not serve the events-search"),
-                "got: {report}"
-            );
-            assert_eq!(request_methods(&server).await, ["GET", "POST", "GET"]);
-        }
-
-        #[tokio::test]
-        async fn search_retries_a_404_while_a_new_run_is_ready() {
-            let run_id = "0df9ac1f5155c14f88ea41f5ad503e07-64-0";
-            let server = MockServer::start().await;
-            let mut body = ready_run_body();
-            body["run_id"] = json!(run_id);
-            mount_get_run_bodies(&server, vec![body]).await;
+            mount_get_run_bodies(&server, vec![ready_run_body()]).await;
             Mock::given(method("POST"))
-                .and(path(format!("/api/v0/runs/{run_id}/events/search/count")))
+                .and(path("/api/v0/runs/run-w/events/search/count"))
                 .respond_with(
                     ResponseTemplate::new(404)
                         .set_body_raw(crate::testutils::MOCK_BARE_404_BODY, "application/json"),
@@ -6184,10 +6122,10 @@ mod tests {
                 .with_priority(1)
                 .mount(&server)
                 .await;
-            mount_count(&server, run_id, true).await;
+            mount_count(&server, "run-w", true).await;
             let api = test_api(&server.uri());
 
-            let count = count_when_ready(&api, run_id).await.unwrap();
+            let count = count_when_ready(&api, "run-w").await.unwrap();
 
             assert_eq!(count, 3);
             assert_eq!(
@@ -6211,9 +6149,6 @@ mod tests {
                 .unwrap_err();
 
             assert_eq!(api_error_status(&err), Some(404));
-            // A run from a release that serves the search gets no release hint.
-            let report = format!("{err:?}");
-            assert!(!report.contains("tenant releases before"), "got: {report}");
             assert_eq!(
                 request_methods(&server).await,
                 ["GET", "POST", "GET", "POST", "GET"]

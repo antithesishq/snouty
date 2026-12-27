@@ -76,21 +76,11 @@ env ANTITHESIS_PASSWORD=
 [!staging] stderr '.*Antithesis API reachable.*'
 [!staging] stderr '.*latest API version: v1.*'
 [!staging] stderr '.*tenant release version: 62.0.*'
-# The mock reports 62.0, below every release floor, so doctor warns for each one.
-[!staging] stderr 'tenant release is too old for the events-search API'
-[!staging] stderr 'tenant release is too old for the cancel-run API'
-[!staging] stderr 'tenant release is too old for the execute-command .container. field'
-[!staging] stderr 'release 64.0\) — .runs exec. fails'
-[!staging] stderr 'tenant release is too old for the compute-hours'
-[!staging] stderr 'tenant release is too old for property streaming'
-[!staging] stderr 'tenant release is too old for the run modules API'
+# snouty does not support release 62.0, so doctor warns, and still succeeds.
+[!staging] stderr '^  ⚠ tenant release 62\.0 is too old for snouty$'
+[!staging] stderr 'snouty needs tenant release 67\.0 or newer'
 [!staging] snouty doctor --json
-[!staging] stdout '"id": "events_search",\s*"status": "warn"'
-[!staging] stdout '"id": "cancel_run",\s*"status": "warn"'
-[!staging] stdout '"id": "execute_command",\s*"status": "warn"'
-[!staging] stdout '"id": "run_stream",\s*"status": "warn"'
-[!staging] stdout '"id": "launch_params",\s*"status": "warn"'
-[!staging] stdout '"id": "run_modules",\s*"status": "warn"'
+[!staging] stdout '"id": "tenant_release",\s*"status": "warn"'
 
 # A 404 for the version endpoint fails the API check.
 [!staging] mock-server 404 '{}'

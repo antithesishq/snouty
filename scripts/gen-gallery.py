@@ -4681,8 +4681,8 @@ def build_help_stories(d: Discovery) -> list[Story]:
         _help_story(
             "help-runs-search",
             "Learn the event-set DSL query command",
-            "I want the help to explain the QUERY syntax (verbs), the tenant release the "
-            "events-search API needs, the mode switches, --count, and the output line format.",
+            "I want the help to explain the QUERY syntax (verbs), the mode switches, --count, "
+            "and the output line format.",
             ["runs", "search"],
             ["runs", "search", s, f'contains({{output_text: "{d.event_keyword}"}})'],
         ),

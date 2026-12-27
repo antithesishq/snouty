@@ -29,9 +29,7 @@
 # sent 35 records over 22 seconds.
 #
 # Release 64.0 requires `container` in the request: a container name or ID,
-# or `_ANTITHESIS_HOST` for the host. Earlier releases reject the field, so
-# `runs exec` needs release 64.0 or newer, and `snouty doctor` warns on an
-# older tenant.
+# or `_ANTITHESIS_HOST` for the host.
 #
 # snouty's contract:
 #

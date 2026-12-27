@@ -3,11 +3,7 @@ use log::debug;
 use reqwest::StatusCode;
 use serde::Serialize;
 
-use crate::api::{
-    AntithesisApi, ApiVersion, HttpClient, MIN_CANCEL_RELEASE, MIN_EXEC_RELEASE,
-    MIN_LAUNCH_PARAMS_RELEASE, MIN_MODULES_RELEASE, MIN_SEARCH_RELEASE, MIN_STREAM_RELEASE,
-    normalize_base_url,
-};
+use crate::api::{AntithesisApi, ApiVersion, HttpClient, normalize_base_url};
 use crate::auth::{
     AuthenticationInfo, CredentialSource, CredentialStore, KEYCHAIN_ENTRY_NAME, OidcFetchError,
     PASSWORD_VAR_NAME, RenewalError, SourcedCredential, USERNAME_VAR_NAME, UnsupportedPassword,
@@ -143,12 +139,7 @@ enum CheckId {
     },
     CredentialSources,
     Api,
-    EventsSearch,
-    ExecuteCommand,
-    CancelRun,
-    LaunchParams,
-    RunStream,
-    RunModules,
+    TenantRelease,
     OauthConfigured,
 }
 
@@ -556,80 +547,30 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
     (checks, in_use)
 }
 
-/// An API or a flag that some commands assume the tenant serves, from a
-/// minimum tenant release, instead of probing for it.
-struct ReleaseFloor {
-    id: CheckId,
-    serves: &'static str,
-    min: (u64, u64),
-    consequence: &'static str,
-}
+/// The oldest tenant release that snouty supports. Every command assumes that
+/// the tenant meets it.
+const MIN_TENANT_RELEASE: (u64, u64) = (67, 0);
 
-const RELEASE_FLOORS: [ReleaseFloor; 6] = [
-    ReleaseFloor {
-        id: CheckId::EventsSearch,
-        serves: "the events-search API",
-        min: MIN_SEARCH_RELEASE,
-        consequence: "`runs search` and `runs events` can fail or hang",
-    },
-    ReleaseFloor {
-        id: CheckId::ExecuteCommand,
-        serves: "the execute-command `container` field",
-        min: MIN_EXEC_RELEASE,
-        consequence: "`runs exec` fails",
-    },
-    ReleaseFloor {
-        id: CheckId::CancelRun,
-        serves: "the cancel-run API",
-        min: MIN_CANCEL_RELEASE,
-        consequence: "`runs cancel` fails",
-    },
-    ReleaseFloor {
-        id: CheckId::LaunchParams,
-        serves: "the compute-hours, setup-timeout and debug-duration params",
-        min: MIN_LAUNCH_PARAMS_RELEASE,
-        consequence: "`launch --max-compute-hours`, `launch --setup-timeout` and \
-                      `debug --duration` have no effect",
-    },
-    ReleaseFloor {
-        id: CheckId::RunStream,
-        serves: "property streaming",
-        min: MIN_STREAM_RELEASE,
-        consequence: "`runs stream` is not available",
-    },
-    ReleaseFloor {
-        id: CheckId::RunModules,
-        serves: "the run modules API",
-        min: MIN_MODULES_RELEASE,
-        consequence: "`runs modules` fails",
-    },
-];
-
-fn release_floor_checks(version: &ApiVersion) -> Vec<Check> {
-    RELEASE_FLOORS
-        .iter()
-        .filter_map(|floor| release_floor_check(version, floor))
-        .collect()
-}
-
-/// Verify that the tenant release meets `floor`. An unparsable release
+/// Verify that snouty supports the tenant release. An unparsable release
 /// version reports nothing, because the check would guess. It warns rather
-/// than fails, because every other command still works on such a tenant.
-fn release_floor_check(version: &ApiVersion, floor: &ReleaseFloor) -> Option<Check> {
-    if version.release? >= floor.min {
+/// than fails, because many commands still work on an older tenant.
+fn tenant_release_check(version: &ApiVersion) -> Option<Check> {
+    if version.release? >= MIN_TENANT_RELEASE {
         return None;
     }
-    let (major, minor) = floor.min;
+    let (major, minor) = MIN_TENANT_RELEASE;
     Some(
         Check::warn(
-            floor.id,
-            format!("tenant release is too old for {}", floor.serves),
+            CheckId::TenantRelease,
+            format!(
+                "tenant release {} is too old for snouty",
+                version.release_version
+            ),
         )
         .note(
             Level::Warning,
             format!(
-                "tenant release {} predates {} (release {major}.{minor}) — {}",
-                version.release_version, floor.serves, floor.consequence
+                "snouty needs tenant release {major}.{minor} or newer, so some commands can fail"
             ),
         )
         .note(
@@ -783,13 +724,12 @@ pub async fn cmd_doctor(
             } else {
                 let version = api.get_version().await;
                 if let Ok(version) = &version {
-                    checks.extend(release_floor_checks(version));
+                    checks.extend(tenant_release_check(version));
                     // A base_url setting most often names a proxy, which
                     // then serves the registry too.
                     if let Some(configured) = settings.registry()
                         && (settings.explicit_base_url().is_none()
                             || crate::env::test_doctor_asks_registry())
-                        && !version.predates_registry()
                     {
                         let reported = tokio::time::timeout(
                             crate::env::scaled_wait(TENANT_TIMEOUT),
@@ -1179,91 +1119,26 @@ mod tests {
         );
     }
 
-    // ---- release_floor_check -------------------------------------------
+    // ---- tenant_release_check ------------------------------------------
 
     #[test]
-    fn release_floor_check_fires_only_on_a_known_gap() {
-        let version = |release: &str| ApiVersion::new("v1".into(), release.into());
-        let [search, exec, cancel, launch_params, run_stream, run_modules] = &RELEASE_FLOORS;
-        assert!(release_floor_check(&version("62.2"), search).is_none());
-        assert!(release_floor_check(&version("63.0"), search).is_none());
-        // 58.11 ships the endpoint but not its contract, so it is too old.
-        assert!(release_floor_check(&version("58.11"), search).is_some());
-        let check = release_floor_check(&version("60.1"), search).unwrap();
-        assert_eq!(check.status, Status::Warn);
-        assert!(
-            check.notes[0].text.contains("60.1"),
-            "{}",
-            check.notes[0].text
-        );
-        assert!(
-            check.notes[0].text.contains("`runs search`"),
-            "{}",
-            check.notes[0].text
+    fn tenant_release_check_warns_below_the_minimum() {
+        let check = |release: &str| {
+            tenant_release_check(&ApiVersion::new("v1".into(), release.into()))
+                .map(|check| (check.status, check.message))
+        };
+        let (major, minor) = MIN_TENANT_RELEASE;
+        assert_eq!(check(&format!("{major}.{minor}")), None);
+        assert_eq!(check(&format!("{}.0", major + 1)), None);
+        assert_eq!(
+            check(&format!("{}.9", major - 1)),
+            Some((
+                Status::Warn,
+                format!("tenant release {}.9 is too old for snouty", major - 1)
+            ))
         );
         // An unparsable release says nothing rather than guessing.
-        assert!(release_floor_check(&version("unknown"), search).is_none());
-
-        assert!(release_floor_check(&version("64.0"), exec).is_none());
-        let check = release_floor_check(&version("63.3"), exec).unwrap();
-        assert!(
-            check.notes[0].text.contains("`runs exec`"),
-            "{}",
-            check.notes[0].text
-        );
-
-        assert!(release_floor_check(&version("63.0"), cancel).is_none());
-        let check = release_floor_check(&version("62.2"), cancel).unwrap();
-        assert!(
-            check.notes[0].text.contains("`runs cancel`"),
-            "{}",
-            check.notes[0].text
-        );
-
-        assert!(release_floor_check(&version("67.0"), launch_params).is_none());
-        let check = release_floor_check(&version("66.9"), launch_params).unwrap();
-        assert!(
-            check.notes[0].text.contains("`debug --duration`"),
-            "{}",
-            check.notes[0].text
-        );
-
-        assert!(release_floor_check(&version("65.3"), run_stream).is_none());
-        let check = release_floor_check(&version("65.2"), run_stream).unwrap();
-        assert!(
-            check.notes[0].text.contains("`runs stream`"),
-            "{}",
-            check.notes[0].text
-        );
-
-        assert!(release_floor_check(&version("67.0"), run_modules).is_none());
-        let check = release_floor_check(&version("66.9"), run_modules).unwrap();
-        assert!(
-            check.notes[0].text.contains("`runs modules`"),
-            "{}",
-            check.notes[0].text
-        );
-    }
-
-    #[test]
-    fn exec_release_floor_warns_below_64() {
-        let ids = |release: String| -> Vec<CheckId> {
-            release_floor_checks(&ApiVersion::new("v1".into(), release))
-                .into_iter()
-                .map(|check| check.id)
-                .collect()
-        };
-        let (major, minor) = MIN_EXEC_RELEASE;
-        let newer = [
-            CheckId::LaunchParams,
-            CheckId::RunStream,
-            CheckId::RunModules,
-        ];
-        assert_eq!(
-            ids(format!("{}.99", major - 1)),
-            [&[CheckId::ExecuteCommand][..], &newer].concat()
-        );
-        assert_eq!(ids(format!("{major}.{minor}")), newer);
+        assert_eq!(check("unknown"), None);
     }
 
     #[test]

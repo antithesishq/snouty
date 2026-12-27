@@ -70,42 +70,12 @@ pub struct LaunchResponse {
     pub run_id: Option<String>,
 }
 
-/// The first tenant release on which the events-search API honors its
-/// documented contract. Releases 58.11 through 60.1 serve the endpoint but
-/// ignore `limit` on a run with a live stream, and hold a non-streaming
-/// connection open after the last match; 62.2 does neither (observed on
-/// tenant `orbitinghail`). `runs search` and `runs events` assume the tenant
-/// meets this; `snouty doctor` checks it.
-pub const MIN_SEARCH_RELEASE: (u64, u64) = (62, 2);
-
-/// Only a run created on this release or later has a run status stream.
-pub const MIN_STREAM_RELEASE: (u64, u64) = (65, 3);
-
 /// Only a run created on this release or later has coverage. An earlier
 /// fuzzer writes reached locations only behind an internal flag.
 pub const MIN_COVERAGE_RELEASE: (u64, u64) = (68, 0);
 
-/// The first tenant release whose execute-command API takes `container`.
-/// Earlier releases reject the field, and this release requires it. `runs exec`
-/// assumes the tenant meets this; `snouty doctor` checks it. TODO: drop this
-/// floor and its doctor check once every supported tenant runs 64.0 or later.
-pub const MIN_EXEC_RELEASE: (u64, u64) = (64, 0);
-
-/// The first tenant release that serves the cancel-run API. `runs cancel`
-/// assumes the tenant meets this; `snouty doctor` checks it. TODO: drop this
-/// floor and its doctor check once every supported tenant runs 63.0 or later.
-pub const MIN_CANCEL_RELEASE: (u64, u64) = (63, 0);
-
-/// The first tenant release that honors `launch --max-compute-hours`,
-/// `launch --setup-timeout` and `debug --duration`. `snouty doctor` checks it.
-pub const MIN_LAUNCH_PARAMS_RELEASE: (u64, u64) = (67, 0);
-
-/// The first release with a module list. `runs modules` refuses a run created
-/// on an earlier release, and `snouty doctor` warns about a tenant on one.
+/// Only a run created on this release or later has a module list.
 pub const MIN_MODULES_RELEASE: (u64, u64) = (67, 0);
-
-/// The first tenant release that reports its registry at `GET /api/v0/registry`.
-pub const MIN_REGISTRY_RELEASE: (u64, u64) = (67, 0);
 
 /// Starts each debug log line that times or retries an API request. The spec harness
 /// picks these lines out of the stderr of a slow command.
@@ -139,16 +109,7 @@ impl ApiVersion {
             release,
         }
     }
-
-    /// Whether the release is known to be older than the registry endpoint.
-    pub fn predates_registry(&self) -> bool {
-        self.release
-            .is_some_and(|release| release < MIN_REGISTRY_RELEASE)
-    }
 }
-
-/// The first release whose runs report `sub_status`.
-const MIN_SUB_STATUS_RELEASE: (u64, u64) = (64, 0);
 
 /// The release that a run ID ends with: `<hex>-<major>-<minor>`, as in
 /// `0df9ac1f5155c14f88ea41f5ad503e07-64-0`.
@@ -283,23 +244,10 @@ impl RunSummary {
 
 impl RunDetail {
     /// Whether the run should accept commands: it is in progress, with the
-    /// `Ready` sub-status (observed on orbitinghail, release 64.0). A run from
-    /// before [`MIN_SUB_STATUS_RELEASE`] has no sub-status, so it is ready
-    /// while it is in progress. A ready run can still refuse a command for a
-    /// few minutes.
+    /// `Ready` sub-status (observed on orbitinghail, release 64.0). A ready run
+    /// can still refuse a command for a few minutes.
     pub(crate) fn is_ready(&self) -> bool {
-        let in_progress = self.status == RunStatus::InProgress;
-        match run_release(&self.run_id) {
-            Some(release) if release < MIN_SUB_STATUS_RELEASE => in_progress,
-            _ => in_progress && self.sub_status == Some(RunDetailSubStatus::Ready),
-        }
-    }
-
-    /// Whether the run was created on `release` or later, as for
-    /// [`MIN_SEARCH_RELEASE`] or [`MIN_STREAM_RELEASE`]: a run ID that names no
-    /// release counts as one that was.
-    pub(crate) fn created_on_or_after(&self, release: (u64, u64)) -> bool {
-        run_release(&self.run_id).is_none_or(|run| run >= release)
+        self.status == RunStatus::InProgress && self.sub_status == Some(RunDetailSubStatus::Ready)
     }
 
     pub(crate) fn is_ready_or_terminal(&self) -> bool {
@@ -1419,8 +1367,7 @@ impl AntithesisApi {
     ) -> impl futures_util::Stream<Item = Result<UsageEntry>> + '_ {
         paginate_limited(
             u64::MAX,
-            // The endpoint maximum from release 67.0. An earlier release
-            // answers 400 above 1000.
+            // The endpoint maximum.
             50_000,
             move |after, page_limit| async move {
                 let mut request = self.client.list_usage().limit(page_limit);
@@ -3977,27 +3924,21 @@ mod tests {
     }
 
     #[test]
-    fn a_run_before_64_is_ready_while_it_is_in_progress() {
-        let run = |run_id: &str, status: &str| -> RunDetail {
-            serde_json::from_value(serde_json::json!({
-                "run_id": run_id,
+    fn a_run_is_ready_while_it_is_in_progress_with_the_ready_sub_status() {
+        let run = |status: &str, sub_status: Option<RunDetailSubStatus>| -> RunDetail {
+            let mut run: RunDetail = serde_json::from_value(serde_json::json!({
+                "run_id": "run-1",
                 "status": status,
                 "created_at": "2025-03-20T02:00:00Z",
                 "launcher": "debugging",
             }))
-            .unwrap()
+            .unwrap();
+            run.sub_status = sub_status;
+            run
         };
-        assert!(run("9043254f65c9c65d63fe043a0abfc7fc-63-1", "in_progress").is_ready());
-        assert!(!run("9043254f65c9c65d63fe043a0abfc7fc-63-1", "starting").is_ready());
-        assert!(!run("9043254f65c9c65d63fe043a0abfc7fc-64-0", "in_progress").is_ready());
-        assert!(!run("run-1", "in_progress").is_ready());
-        // A sub-status of `Ready` is not enough: the run must be in progress.
-        let mut stopped = run("run-1", "completed");
-        stopped.sub_status = Some(RunDetailSubStatus::Ready);
-        assert!(!stopped.is_ready());
-        let mut ready = run("run-1", "in_progress");
-        ready.sub_status = Some(RunDetailSubStatus::Ready);
-        assert!(ready.is_ready());
+        assert!(run("in_progress", Some(RunDetailSubStatus::Ready)).is_ready());
+        assert!(!run("in_progress", None).is_ready());
+        assert!(!run("completed", Some(RunDetailSubStatus::Ready)).is_ready());
     }
 
     #[hegel::test]
@@ -5484,9 +5425,8 @@ mod tests {
         assert_eq!(count, 318446);
     }
 
-    // An error must keep its HTTP status so callers can classify it — the 404
-    // path feeds the runs-events fallback for tenants that predate the
-    // endpoint.
+    // An error must keep its HTTP status so callers can classify it: `runs
+    // search` and `runs events` retry a 404 while the run is in progress.
     #[tokio::test]
     async fn search_run_events_query_keeps_error_status() {
         let mock_server = MockServer::start().await;

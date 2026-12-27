@@ -15,14 +15,13 @@
 use std::io::Write;
 use std::time::Duration;
 
-use color_eyre::Section;
 use color_eyre::eyre::Result;
 use serde_json::json;
 
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
-use crate::api::{AntithesisApi, MIN_SEARCH_RELEASE, RunDetail, SearchMode};
+use crate::api::{AntithesisApi, SearchMode};
 use crate::error::api_error_status;
 use crate::event_render::EventStreamRenderer;
 use crate::ndjson::JsonStream;
@@ -135,16 +134,11 @@ pub(super) async fn count_query(
 
 /// The events search, its count, and its query check. On orbitinghail
 /// (releases 66.0 and 67.0), a ready run answers 404 `Resource not found` for
-/// a minute or two. A release before [`MIN_SEARCH_RELEASE`] answers 404 for
-/// every run.
+/// a minute or two.
 const SEARCH_RETRY: RetryPolicy = RetryPolicy {
     needs: Needs::Ready,
     waiting: "waiting for the run's events to be searchable",
-    decide: |run, err| {
-        RetryDecision::retry_if(
-            api_error_status(err) == Some(404) && run.created_on_or_after(MIN_SEARCH_RELEASE),
-        )
-    },
+    decide: |_, err| RetryDecision::retry_if(api_error_status(err) == Some(404)),
 };
 
 /// Send an events-search request with `send` once the run is ready or
@@ -158,25 +152,5 @@ pub(super) async fn search_when_ready<T, Fut>(
 where
     Fut: Future<Output = Result<T>>,
 {
-    ready::send_when_ready(api, run_id, poll, SEARCH_RETRY, send, explain_search_error).await
-}
-
-/// Annotate an events-search error for `run`. `run` must exist and be ready
-/// or terminal. Releases before [`MIN_SEARCH_RELEASE`] do not serve the
-/// endpoint and answer 404 with an unhelpful "Resource not found", so the
-/// error gets a suggestion that names the release.
-fn explain_search_error(
-    run: &RunDetail,
-    err: color_eyre::eyre::Report,
-) -> color_eyre::eyre::Report {
-    match api_error_status(&err) {
-        Some(404) if !run.created_on_or_after(MIN_SEARCH_RELEASE) => {
-            let (major, minor) = MIN_SEARCH_RELEASE;
-            err.suggestion(format!(
-                "tenant releases before {major}.{minor} do not serve the events-search \
-                 API as documented; `snouty doctor` reports the tenant release"
-            ))
-        }
-        _ => err,
-    }
+    ready::send_when_ready(api, run_id, poll, SEARCH_RETRY, send, |_, err| err).await
 }

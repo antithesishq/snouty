@@ -501,8 +501,8 @@ impl<'a> TenantUrl<'a> {
 /// registry. `method` picks the next step for a credential that login itself
 /// can replace.
 ///
-/// The registry endpoint cannot check the credential: a proxy at the `base_url`
-/// can refuse it for a valid credential.
+/// The registry endpoint cannot check the credential: release 66 answers 403
+/// to a valid credential when the tenant has no registry.
 async fn fetch_registry(
     settings: &Settings,
     tenant_url: &TenantUrl<'_>,
@@ -571,8 +571,8 @@ async fn fetch_registry(
             })?;
         match api.get_registry().await {
             Ok(registry) => Ok(Some(registry.untag())),
-            // `/api/version` already checked the credential. A proxy at the
-            // base_url can leave out the endpoint.
+            // `/api/version` already checked the credential, so a 403 does not
+            // reject it. A proxy at the base_url can leave out the endpoint.
             Err(err)
                 if api_error_status(&err)
                     .is_some_and(|status| status == 404 || rejects_credential(status)) =>
@@ -2208,8 +2208,8 @@ mod tests {
         Ok(())
     }
 
-    /// A proxy at the `base_url` can answer 403 for the registry endpoint with a
-    /// valid credential. Login accepts the credential and asks for the
+    /// A tenant with no registry can answer 403 for the registry endpoint with
+    /// a valid credential. Login accepts the credential and asks for the
     /// registry, offering the saved one.
     #[tokio::test]
     async fn login_asks_for_the_registry_when_the_tenant_does_not_report_it() -> Result<()> {

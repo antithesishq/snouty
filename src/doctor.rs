@@ -547,8 +547,7 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
     (checks, in_use)
 }
 
-/// The oldest tenant release that snouty supports. Every command assumes that
-/// the tenant meets it.
+/// The oldest tenant release that snouty supports.
 const MIN_TENANT_RELEASE: (u64, u64) = (67, 0);
 
 /// Verify that snouty supports the tenant release. An unparsable release

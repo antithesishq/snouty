@@ -1269,14 +1269,6 @@ stdout 'output_text.*starting'
 ! stdout '"error"'
 stderr 'the server reported an error mid-stream: mock stream failure'
 
-# A Stream_Error past `--limit` must not fail the command: the stream stops at
-# the limit, so the error line is never read. (The fixture streams one data
-# row, then the error line.)
-mock-runs-server
-snouty runs events run-stream-error --match starting --limit 1
-stdout '\[app\] \{"level":"info","msg":"starting"\}'
-! stderr 'mid-stream'
-
 # `runs logs`, text mode: the error must not render as a blank-columned log
 # line. (Column formatting itself is pinned by the run-1 block above; here it
 # is enough that the data line printed.)

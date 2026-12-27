@@ -1259,7 +1259,7 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
 ];
 
 /// A completed run from a release before 65.3, whose run status stream answers
-/// 409, and whose events search answers 404.
+/// 409. It is not in `MOCK_RUNS`, so its events search answers 404.
 const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {

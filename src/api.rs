@@ -762,20 +762,6 @@ fn run_not_found(run_id: &str, err: Report) -> Report {
     }
 }
 
-/// Stop a stream at the `limit` its request named. Release 61 ends the stream
-/// itself, but releases 58.11 through 60.1 ignore the field and send every
-/// match, so the cap is applied here as well. A request that names no limit
-/// stays open. TODO: drop the cap once every supported tenant runs 61.0 or
-/// later.
-fn cap_stream(stream: JsonStream, limit: Option<NonZeroU64>) -> JsonStream {
-    match limit {
-        Some(limit) => stream
-            .take(usize::try_from(limit.get()).unwrap_or(usize::MAX))
-            .boxed(),
-        None => stream,
-    }
-}
-
 pub struct AntithesisApi {
     client: generated::Client,
     base_url: String,
@@ -948,9 +934,7 @@ impl AntithesisApi {
     ///   64.0 and 65.0).
     /// - A well-formed run id that names no run answers 404
     ///   `{"error":"User Input Error: Unknown experiment id <id>"}` (release
-    ///   65.0). Release 64.0 answers 500 `{"error":"AssertionError
-    ///   [ERR_ASSERTION]: Unknown experiment id <id>"}`, and that 500 reaches
-    ///   the user unchanged.
+    ///   65.0).
     pub async fn cancel_run(&self, run_id: &str) -> Result<()> {
         match self.client.cancel_run().run_id(run_id).send().await {
             Ok(_) => Ok(()),
@@ -1276,8 +1260,8 @@ impl AntithesisApi {
             .validate_only(matches!(mode, SearchMode::Validate));
         // Only a caller-named limit reaches the request. An omitted limit is
         // meaningful: a closed request falls to the server default (50), and
-        // a streaming one stays unbounded — the server is starting to honor
-        // `limit` together with `is_streaming`, so naming a default here
+        // a streaming one stays unbounded. The server honors `limit` together
+        // with `is_streaming`, so naming a default here
         // would cut a `--follow` off at 50 events. build.rs strips the
         // schema's `default: 50` so the generated field is omittable at all
         // (see `unrequire_search_limit_default` there).
@@ -1289,10 +1273,7 @@ impl AntithesisApi {
             body = body.limit(limit);
         }
         match self.client.search().run_id(run_id).body(body).send().await {
-            Ok(response) => Ok(cap_stream(
-                json_lines(response.into_inner().into_inner()),
-                limit,
-            )),
+            Ok(response) => Ok(json_lines(response.into_inner().into_inner())),
             Err(err) => Err(self.client_error(err).await),
         }
     }
@@ -1440,12 +1421,11 @@ impl AntithesisApi {
     /// Resolve the error from a launch call.
     ///
     /// Any 2xx is success. The spec documents only 202, and the generated client
-    /// surfaces any other 2xx as `UnexpectedResponse`. Earlier releases answered
-    /// 200. On orbitinghail, release 67.0 answers 202 for `basic_test` and
+    /// surfaces any other 2xx as `UnexpectedResponse`. On orbitinghail, release 67.0 answers 202 for `basic_test` and
     /// `debugging`, but nobody has checked the other launchers. A 4xx or 5xx,
     /// which `build.rs` leaves undocumented, becomes the error of
     /// [`Self::client_error`]. TODO: drop the any-2xx arm once every launcher is seen to
-    /// answer 202 and no supported release answers 200.
+    /// answer 202.
     async fn recover_launch_error<T: DeserializeOwned>(&self, err: ClientError<()>) -> Result<T> {
         match err {
             ClientError::UnexpectedResponse(response) if response.status().is_success() => response
@@ -3010,25 +2990,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launch_test_accepts_a_body_without_status_code() {
-        for status in [200, 202] {
-            let mock_server = mock_launch_test(status, LAUNCH_OK_BODY_63_3).await;
-            let api = test_api_optionally_with_cache(&mock_server, None);
-            let params = Params::from_key_value_pairs(["antithesis.duration=30"]).unwrap();
-
-            let response = api.launch_test("basic_test", &params).await.unwrap();
-            assert_eq!(response.run_id.as_deref(), Some("run-63-3"));
-        }
-    }
-
-    #[tokio::test]
     async fn launch_debugging_accepts_a_body_without_status_code() {
         for status in [200, 202] {
-            let mock_server = mock_debug_launch(status, LAUNCH_OK_BODY_63_3).await;
+            let mock_server = mock_debug_launch(status, LAUNCH_OK_BODY).await;
             let api = test_api_optionally_with_cache(&mock_server, None);
 
             let response = api.launch_debugging(&debug_params()).await.unwrap();
-            assert_eq!(response.run_id.as_deref(), Some("run-63-3"));
+            assert_eq!(response.run_id.as_deref(), Some("run-123"));
         }
     }
 
@@ -3096,15 +3064,10 @@ mod tests {
         mock_endpoint("POST", "/api/v1/launch/basic_test", status, body).await
     }
 
-    /// The launch success body before tenant release 63.3. Its `statusCode`
-    /// does not agree with the HTTP status of the mocks, because snouty must
-    /// ignore it (#180).
-    const LAUNCH_OK_BODY: &str = r#"{"runId":"run-123","statusCode":202}"#;
+    /// The launch success body (observed on release 63.3, #336).
+    const LAUNCH_OK_BODY: &str = r#"{"message":"Success","runId":"run-123"}"#;
 
-    const VERSION_OK_BODY: &str = r#"{"latest_api_version":"v1","release_version":"60"}"#;
-
-    /// The launch success body that tenant release 63.3 sends (#336).
-    const LAUNCH_OK_BODY_63_3: &str = r#"{"message":"Success","runId":"run-63-3"}"#;
+    const VERSION_OK_BODY: &str = r#"{"latest_api_version":"v1","release_version":"67.0"}"#;
 
     // The body's own statusCode is ignored outright (#180): snouty reads the run
     // id and nothing else, so a body claiming 202 over an HTTP 200 has no way to
@@ -3138,7 +3101,7 @@ mod tests {
     }
 
     // Error bodies are taken as they come — empty, HTML, the live envelope, or
-    // the pre-58.6 `{message}` shape — and every one keeps the HTTP status. A
+    // the `{message}` shape — and every one keeps the HTTP status. A
     // 404 without the envelope must not claim an unknown launcher.
     #[tokio::test]
     async fn launch_test_reports_the_status_for_any_error_body() {
@@ -3164,9 +3127,9 @@ mod tests {
         }
     }
 
-    // The pre-58.6 launch endpoints answered with the standard `{message}`
-    // envelope, which `Launch_Error_Response` cannot represent. Surface the text
-    // anyway rather than reducing the failure to a bare status line.
+    // `Launch_Error_Response` cannot represent the standard `{message}`
+    // envelope. Surface its text anyway rather than reducing the failure to a
+    // bare status line.
     #[tokio::test]
     async fn launch_test_surfaces_the_error_message_body() {
         let mock_server = mock_launch_test(404, r#"{"message":"bad request"}"#).await;
@@ -3204,7 +3167,7 @@ mod tests {
         assert_eq!(response.run_id.as_deref(), Some("debug-run-123"));
     }
 
-    // A success body may legally omit runId under the tenant-58.6 schema. When it
+    // A success body may legally omit runId. When it
     // arrives via the undocumented-200 fallback path (not the documented-202
     // deserializer), we must still accept it as success with run_id: None rather
     // than hard-erroring on the missing field.
@@ -3361,7 +3324,7 @@ mod tests {
 
             let version = api.get_version().await.unwrap();
 
-            assert_eq!(version.release_version, "60");
+            assert_eq!(version.release_version, "67.0");
             assert_eq!(mock_server.received_requests().await.unwrap().len(), 3);
         }
     }
@@ -3592,7 +3555,7 @@ mod tests {
 
             let version = api.get_version().await.unwrap();
 
-            assert_eq!(version.release_version, "60");
+            assert_eq!(version.release_version, "67.0");
             assert_eq!(connections.load(Ordering::SeqCst), 2);
         }
     }

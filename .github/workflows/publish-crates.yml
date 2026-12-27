@@ -143,11 +143,12 @@ jobs:
             echo "$name $version is already in the MCP Registry"
             exit 0
           fi
-          mcp-publisher login dns --domain antithesis.com --private-key "$MCP_PRIVATE_KEY"
           # The registry reads mcpName from npm, which serves a new version
           # after a delay, so wait for it before the one publish.
           for _ in $(seq 20); do
             [ "$(npm view "$package@$version" mcpName 2> /dev/null)" = "$name" ] && break
             sleep 15
           done
+          # The login token expires after 5 minutes, so log in after the wait.
+          mcp-publisher login dns --domain antithesis.com --private-key "$MCP_PRIVATE_KEY"
           mcp-publisher publish

@@ -72,15 +72,15 @@ env ANTITHESIS_PASSWORD=
 # the basic creds mock-server configures.
 [!staging] mock-server 200 '{"latest_api_version":"v1","release_version":"62.0"}'
 [!staging] set-env ANTITHESIS_API_KEY ${FAKE_API_KEY_A}
-[!staging] snouty doctor
+[!staging] ! snouty doctor
 [!staging] stderr '.*Antithesis API reachable.*'
 [!staging] stderr '.*latest API version: v1.*'
 [!staging] stderr '.*tenant release version: 62.0.*'
-# snouty does not support release 62.0, so doctor warns, and still succeeds.
-[!staging] stderr '^  ⚠ tenant release 62\.0 is too old for snouty$'
+# snouty does not support release 62.0, so doctor fails.
+[!staging] stderr '^  ✗ tenant release 62\.0 is too old for snouty$'
 [!staging] stderr 'snouty needs tenant release 67\.0 or newer'
-[!staging] snouty doctor --json
-[!staging] stdout '"id": "tenant_release",\s*"status": "warn"'
+[!staging] ! snouty doctor --json
+[!staging] stdout '"id": "tenant_release",\s*"status": "error"'
 
 # A 404 for the version endpoint fails the API check.
 [!staging] mock-server 404 '{}'

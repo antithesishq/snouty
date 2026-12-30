@@ -551,15 +551,14 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
 const MIN_TENANT_RELEASE: (u64, u64) = (67, 0);
 
 /// Verify that snouty supports the tenant release. An unparsable release
-/// version reports nothing, because the check would guess. It warns rather
-/// than fails, because many commands still work on an older tenant.
+/// version reports nothing, because the check would guess.
 fn tenant_release_check(version: &ApiVersion) -> Option<Check> {
     if version.release? >= MIN_TENANT_RELEASE {
         return None;
     }
     let (major, minor) = MIN_TENANT_RELEASE;
     Some(
-        Check::warn(
+        Check::fail(
             CheckId::TenantRelease,
             format!(
                 "tenant release {} is too old for snouty",
@@ -567,10 +566,8 @@ fn tenant_release_check(version: &ApiVersion) -> Option<Check> {
             ),
         )
         .note(
-            Level::Warning,
-            format!(
-                "snouty needs tenant release {major}.{minor} or newer, so some commands can fail"
-            ),
+            Level::Error,
+            format!("snouty needs tenant release {major}.{minor} or newer"),
         )
         .note(
             Level::Note,
@@ -1121,7 +1118,7 @@ mod tests {
     // ---- tenant_release_check ------------------------------------------
 
     #[test]
-    fn tenant_release_check_warns_below_the_minimum() {
+    fn tenant_release_check_fails_below_the_minimum() {
         let check = |release: &str| {
             tenant_release_check(&ApiVersion::new("v1".into(), release.into()))
                 .map(|check| (check.status, check.message))
@@ -1132,7 +1129,7 @@ mod tests {
         assert_eq!(
             check(&format!("{}.9", major - 1)),
             Some((
-                Status::Warn,
+                Status::Error,
                 format!("tenant release {}.9 is too old for snouty", major - 1)
             ))
         );

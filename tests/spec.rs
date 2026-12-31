@@ -1,3 +1,4 @@
+use futures_util::{StreamExt, stream};
 use snouty::testutils::{
     MockApiServer, OCIRegistry, available_runtimes, fake_secrets, filtered_path_without_binary,
     remove_test_images, skip_or_fail,
@@ -7,11 +8,10 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use testscript_rs::testscript;
-use wait_timeout::ChildExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 fn err(msg: String) -> testscript_rs::Error {
     testscript_rs::Error::Generic(msg)
@@ -258,41 +258,29 @@ thread_local! {
     static COMMAND_TIMES: RefCell<Vec<(Duration, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Run the command that `make_cmd` builds to completion. Against staging, a
-/// run that reaches [`COMMAND_TIMEOUT`] is killed and runs again while
-/// [`TIMEOUT_RETRIES_LEFT`] allows, and fails after that.
-///
-/// Prints the run time of the command to stderr, and the API request lines of
-/// its debug log when it is slow.
-fn run_timed(
-    make_cmd: impl Fn() -> std::process::Command,
-    stdin: Option<&[u8]>,
-    label: &str,
-) -> testscript_rs::Result<std::process::Output> {
-    loop {
-        let requests = match run_once(make_cmd(), stdin, label)? {
-            Run::Done(output) => return Ok(output),
-            Run::TimedOut { requests } => requests,
-        };
-        let retry = TIMEOUT_RETRIES_LEFT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-            .is_ok();
-        if !retry {
-            // A usage error fails the spec even on a `!` line, where any
-            // other error satisfies the `!`.
-            return Err(testscript_rs::Error::Usage {
-                message: format!(
-                    "{label} timed out after {}s, with no retries left. Its API requests:\n{requests}",
-                    COMMAND_TIMEOUT.as_secs()
-                ),
-            });
-        }
-        eprint!(
-            "  retry in {}s: {label}\n{requests}",
-            TIMEOUT_RETRY_WAIT.as_secs()
-        );
-        std::thread::sleep(TIMEOUT_RETRY_WAIT);
+/// Take one of [`TIMEOUT_RETRIES_LEFT`] for the command `label`, which timed out
+/// after it sent `requests`, and wait until it can run again. Fails when no
+/// retry is left.
+async fn wait_for_retry(label: &str, requests: &str) -> testscript_rs::Result<()> {
+    let retry = TIMEOUT_RETRIES_LEFT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok();
+    if !retry {
+        // A usage error fails the spec even on a `!` line, where any
+        // other error satisfies the `!`.
+        return Err(testscript_rs::Error::Usage {
+            message: format!(
+                "{label} timed out after {}s, with no retries left. Its API requests:\n{requests}",
+                COMMAND_TIMEOUT.as_secs()
+            ),
+        });
     }
+    eprint!(
+        "  retry in {}s: {label}\n{requests}",
+        TIMEOUT_RETRY_WAIT.as_secs()
+    );
+    tokio::time::sleep(TIMEOUT_RETRY_WAIT).await;
+    Ok(())
 }
 
 enum Run {
@@ -303,76 +291,70 @@ enum Run {
     },
 }
 
-/// Run `cmd` once. Against staging, kill it at [`COMMAND_TIMEOUT`].
-fn run_once(
-    mut cmd: std::process::Command,
+/// Run `cmd` once. Against staging, kill it at [`COMMAND_TIMEOUT`]. A drop of
+/// the future also kills it.
+///
+/// Prints the run time of the command to stderr, and the API request lines of
+/// its debug log when it is slow.
+async fn run_once(
+    cmd: std::process::Command,
     stdin: Option<&[u8]>,
     label: &str,
 ) -> testscript_rs::Result<Run> {
     let start = Instant::now();
-    cmd.stdin(if stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    let mut child = cmd.spawn().map_err(|e| err(format!("spawn snouty: {e}")))?;
+    let mut child = tokio::process::Command::from(cmd)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| err(format!("spawn snouty: {e}")))?;
 
-    let (stdout, stdout_reader) = drain(child.stdout.take().expect("stdout piped"));
-    let (stderr, stderr_reader) = drain(child.stderr.take().expect("stderr piped"));
-
-    if let Some(data) = stdin {
-        // snouty is free to exit before it reads all of stdin — `runs exec` with
-        // a SCRIPT argument never reads it at all — and that breaks the pipe.
-        // A broken pipe here is not a failure, so let the spec's own assertions
-        // on exit status and output judge the run. Every other error still
-        // fails, because it means the write itself went wrong.
-        //
-        // Linux nearly always hides this: a small write lands in the pipe buffer
-        // and returns before snouty exits. macOS loses that race often enough to
-        // fail a spec about one run in three.
-        match child.stdin.take().unwrap().write_all(data) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
-            Err(e) => return Err(err(format!("write stdin: {e}"))),
-        }
-    }
-
-    let timeout = if is_staging() {
-        COMMAND_TIMEOUT
-    } else {
-        Duration::MAX
-    };
-    let mut next_notice = RUNNING_NOTICE;
-    let status = loop {
-        let elapsed = start.elapsed();
-        if elapsed >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            let label = format!("{label} (timed out)");
-            print_time(elapsed, &label);
-            COMMAND_TIMES.with_borrow_mut(|times| times.push((elapsed, label)));
-            return Ok(Run::TimedOut {
-                requests: request_lines(&stderr.lock().unwrap()),
-            });
-        }
-        if elapsed >= next_notice {
-            eprintln!("  still running after {}s: {label}", next_notice.as_secs());
-            next_notice += RUNNING_NOTICE;
-        }
-        let wait = next_notice.min(timeout).saturating_sub(elapsed);
-        if let Some(status) = child
-            .wait_timeout(wait)
-            .map_err(|e| err(format!("wait snouty: {e}")))?
-        {
-            break status;
+    let stdin_pipe = child.stdin.take();
+    let stdout_pipe = child.stdout.take().expect("stdout piped");
+    let stderr_pipe = child.stderr.take().expect("stderr piped");
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let status = {
+        let finish = async {
+            tokio::try_join!(
+                write_stdin(stdin_pipe, stdin.unwrap_or_default()),
+                read_pipe(stdout_pipe, &mut stdout),
+                read_pipe(stderr_pipe, &mut stderr),
+                child.wait(),
+            )
+        };
+        tokio::pin!(finish);
+        let timeout = tokio::time::sleep(COMMAND_TIMEOUT);
+        tokio::pin!(timeout);
+        let mut next_notice = RUNNING_NOTICE;
+        loop {
+            tokio::select! {
+                result = &mut finish => {
+                    let ((), (), (), status) =
+                        result.map_err(|e| err(format!("run snouty: {e}")))?;
+                    break Some(status);
+                }
+                () = &mut timeout, if is_staging() => break None,
+                () = tokio::time::sleep(next_notice.saturating_sub(start.elapsed())) => {
+                    eprintln!("  still running after {}s: {label}", next_notice.as_secs());
+                    next_notice += RUNNING_NOTICE;
+                }
+            }
         }
     };
     let elapsed = start.elapsed();
 
-    let _ = stdout_reader.join();
-    let _ = stderr_reader.join();
-    let stdout = std::mem::take(&mut *stdout.lock().unwrap());
-    let stderr = std::mem::take(&mut *stderr.lock().unwrap());
+    let Some(status) = status else {
+        let label = format!("{label} (timed out)");
+        print_time(elapsed, &label);
+        COMMAND_TIMES.with_borrow_mut(|times| times.push((elapsed, label)));
+        return Ok(Run::TimedOut {
+            requests: request_lines(&stderr),
+        });
+    };
     print_time(elapsed, label);
     if elapsed >= SLOW_COMMAND {
         eprint!("{}", request_lines(&stderr));
@@ -385,21 +367,41 @@ fn run_once(
     }))
 }
 
-/// Read `pipe` to its end on its own thread. The buffer is shared so that a
-/// timeout can read the output without a join. A grandchild that holds the
-/// pipe open blocks the join.
-fn drain(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>) {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let reader = thread::spawn({
-        let buf = Arc::clone(&buf);
-        move || {
-            let mut chunk = [0; 8192];
-            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
-                buf.lock().unwrap().extend_from_slice(&chunk[..n]);
-            }
-        }
-    });
-    (buf, reader)
+/// Write `data` to `pipe`, if there is one, and close it.
+async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, data: &[u8]) -> std::io::Result<()> {
+    let Some(mut pipe) = pipe else {
+        return Ok(());
+    };
+    // snouty is free to exit before it reads all of stdin — `runs exec` with
+    // a SCRIPT argument never reads it at all — and that breaks the pipe.
+    // A broken pipe here is not a failure, so let the spec's own assertions
+    // on exit status and output judge the run. Every other error still
+    // fails, because it means the write itself went wrong.
+    //
+    // Linux nearly always hides this: a small write lands in the pipe buffer
+    // and returns before snouty exits. macOS loses that race often enough to
+    // fail a spec about one run in three.
+    match pipe.write_all(data).await {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Read `pipe` to its end. When the future is dropped, `buf` holds all that
+/// it read, which `read_to_end` does not promise.
+async fn read_pipe(mut pipe: impl AsyncRead + Unpin, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    while pipe.read_buf(buf).await? > 0 {}
+    Ok(())
+}
+
+/// Run `future` on this thread, where [`COMMAND_TIMES`] collects the times of
+/// its commands.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime")
+        .block_on(future)
 }
 
 /// The API request lines of a snouty debug log, each indented on a line of
@@ -428,7 +430,14 @@ fn cmd_snouty(
     let expanded: Vec<String> = args.iter().map(|a| env.substitute_env_vars(a)).collect();
     let label = format!("snouty {}", expanded.join(" "));
     let stdin = env.next_stdin.take();
-    let output = run_timed(|| snouty_cmd(env, &expanded), stdin.as_deref(), &label)?;
+    let output = block_on(async {
+        loop {
+            match run_once(snouty_cmd(env, &expanded), stdin.as_deref(), &label).await? {
+                Run::Done(output) => return Ok::<_, testscript_rs::Error>(output),
+                Run::TimedOut { requests } => wait_for_retry(&label, &requests).await?,
+            }
+        }
+    })?;
     let success = output.status.success();
     let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
     let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -585,7 +594,116 @@ fn cmd_env_from_json(
     set_env_from_json(env, &value, key)
 }
 
-const MAX_PROBED_LINES: usize = 25;
+const MAX_PROBED_LINES: usize = 100;
+/// How many probes run at the same time.
+const PARALLEL_PROBES: usize = 8;
+
+/// A line that matches the filters of `env_from_json_find`.
+struct ProbeCandidate {
+    value: serde_json::Value,
+    /// The snouty args, with `$R_<key>` expanded to the line's value.
+    args: Vec<String>,
+}
+
+/// The candidate that `line` gives, or `None` when it does not match
+/// `filters`. Leaves `$R_<key>` set to the line's value.
+fn probe_candidate(
+    env: &mut testscript_rs::TestEnvironment,
+    line: &str,
+    key: &str,
+    filters: &[String],
+    probe: &[String],
+) -> testscript_rs::Result<Option<ProbeCandidate>> {
+    let value = parse_json_line(line)?;
+    if !json_matches(&value, filters)? {
+        return Ok(None);
+    }
+    set_env_from_json(env, &value, key)?;
+    let args = probe.iter().map(|a| env.substitute_env_vars(a)).collect();
+    Ok(Some(ProbeCandidate { value, args }))
+}
+
+enum ProbeOutcome {
+    Match,
+    /// Why the line does not count.
+    Skip(String),
+    TimedOut {
+        label: String,
+        requests: String,
+    },
+}
+
+/// Run snouty with `args`, and check its stdout against `output_filters`.
+async fn run_probe(
+    env: &testscript_rs::TestEnvironment,
+    args: &[String],
+    output_filters: &[String],
+) -> testscript_rs::Result<ProbeOutcome> {
+    let label = format!("snouty {}", args.join(" "));
+    let mut cmd = snouty_cmd(env, args);
+    // A cache of its own keeps the probe from answering later commands.
+    cmd.env(
+        "SNOUTY_API_CACHE_DIR",
+        env.current_dir.join("probe-api-cache"),
+    );
+    let output = match run_once(cmd, None, &label).await? {
+        Run::Done(output) => output,
+        Run::TimedOut { requests } => return Ok(ProbeOutcome::TimedOut { label, requests }),
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("404 Not Found") || stderr.contains("run not found") {
+            return Ok(ProbeOutcome::Skip(format!("{label}: not found")));
+        }
+        return Err(err(format!("{label} failed:\n{}", stderr.trim())));
+    }
+    let printed = String::from_utf8_lossy(&output.stdout);
+    if output_filters.is_empty() {
+        return Ok(if printed.is_empty() {
+            ProbeOutcome::Skip(format!("{label}: no output"))
+        } else {
+            ProbeOutcome::Match
+        });
+    }
+    for line in printed.lines() {
+        if json_matches(&parse_json_line(line)?, output_filters)? {
+            return Ok(ProbeOutcome::Match);
+        }
+    }
+    Ok(ProbeOutcome::Skip(format!(
+        "{label}: no line matches '{}'",
+        output_filters.join(" ")
+    )))
+}
+
+/// The first of `candidates` whose probe passes. Adds to `skips` why each one
+/// before it does not count.
+async fn first_match<'a>(
+    env: &testscript_rs::TestEnvironment,
+    candidates: &'a [ProbeCandidate],
+    output_filters: &[String],
+    skips: &mut Vec<String>,
+) -> testscript_rs::Result<Option<&'a ProbeCandidate>> {
+    'stall: loop {
+        let mut outcomes = stream::iter(&candidates[skips.len()..])
+            .map(|candidate| run_probe(env, &candidate.args, output_filters))
+            .buffered(PARALLEL_PROBES);
+        while let Some(outcome) = outcomes.next().await {
+            match outcome? {
+                ProbeOutcome::Match => return Ok(Some(&candidates[skips.len()])),
+                ProbeOutcome::Skip(reason) => skips.push(reason),
+                ProbeOutcome::TimedOut { label, requests } => {
+                    // A stall can stop all the parallel probes, so they start
+                    // again together, for one retry.
+                    drop(outcomes);
+                    wait_for_retry(&label, &requests).await?;
+                    continue 'stall;
+                }
+            }
+        }
+        return Ok(None);
+    }
+}
 
 fn cmd_env_from_json_find(
     env: &mut testscript_rs::TestEnvironment,
@@ -614,7 +732,10 @@ fn cmd_env_from_json_find(
     // NDJSON line that matches those filters. A line where snouty prints
     // nothing to match or fails with a 404 is skipped, and any other failure
     // fails the command. It tries at most MAX_PROBED_LINES matching lines and
-    // does not replace the last output.
+    // does not replace the last output. PARALLEL_PROBES probes run at the same
+    // time, but the results count in line order: the first line that passes
+    // wins, a failure on a later line does not matter, and the probes that
+    // still run are killed.
     let usage = || {
         err("env_from_json_find requires <json_key> <filter>... [-- <snouty args>... [-- <filter>...]]".to_string())
     };
@@ -640,51 +761,39 @@ fn cmd_env_from_json_find(
 
     let stdout = last_stdout(env)?.to_owned();
     let mut probe_skips = Vec::new();
-    for line in stdout.lines() {
-        let value = parse_json_line(line)?;
-        if !json_matches(&value, filters)? {
-            continue;
-        }
-        set_env_from_json(env, &value, key)?;
-        let Some(probe) = probe else {
-            return Ok(());
-        };
-        let expanded: Vec<String> = probe.iter().map(|a| env.substitute_env_vars(a)).collect();
-        let label = format!("snouty {}", expanded.join(" "));
-        let make_cmd = || {
-            let mut cmd = snouty_cmd(env, &expanded);
-            // A cache of its own keeps the probe from answering later commands.
-            cmd.env(
-                "SNOUTY_API_CACHE_DIR",
-                env.current_dir.join("probe-api-cache"),
-            );
-            cmd
-        };
-        let output = run_timed(make_cmd, None, &label)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let skip = if output.status.success() {
-            let printed = String::from_utf8_lossy(&output.stdout);
-            if output_filters.is_empty() {
-                if !printed.is_empty() {
-                    return Ok(());
+    if let Some(probe) = probe {
+        let mut candidates = Vec::new();
+        let mut line_error = None;
+        for line in stdout.lines() {
+            match probe_candidate(env, line, key, filters, probe) {
+                Ok(Some(candidate)) => candidates.push(candidate),
+                Ok(None) => {}
+                Err(e) => {
+                    line_error = Some(e);
+                    break;
                 }
-                format!("{label}: no output")
-            } else {
-                for line in printed.lines() {
-                    if json_matches(&parse_json_line(line)?, output_filters)? {
-                        return Ok(());
-                    }
-                }
-                format!("{label}: no line matches '{}'", output_filters.join(" "))
             }
-        } else if stderr.contains("404 Not Found") || stderr.contains("run not found") {
-            format!("{label}: not found")
-        } else {
-            return Err(err(format!("{label} failed:\n{}", stderr.trim())));
-        };
-        probe_skips.push(skip);
-        if probe_skips.len() == MAX_PROBED_LINES {
-            break;
+            if candidates.len() == MAX_PROBED_LINES {
+                break;
+            }
+        }
+        if let Some(candidate) = block_on(first_match(
+            env,
+            &candidates,
+            output_filters,
+            &mut probe_skips,
+        ))? {
+            return set_env_from_json(env, &candidate.value, key);
+        }
+        if let Some(e) = line_error {
+            return Err(e);
+        }
+    } else {
+        for line in stdout.lines() {
+            let value = parse_json_line(line)?;
+            if json_matches(&value, filters)? {
+                return set_env_from_json(env, &value, key);
+            }
         }
     }
     if !probe_skips.is_empty() {

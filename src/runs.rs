@@ -30,7 +30,7 @@ use crate::event_set_dsl;
 use crate::ndjson::JsonStream;
 use crate::render::{
     CodeSpans, OutputOptions, count, indent_lines, render_kv, sanitize, sanitize_multiline,
-    shell_command, wrap_if_tty, wrap_text,
+    shell_command, terminal_width, wrap_if_tty, wrap_text,
 };
 use crate::settings::Settings;
 use crate::stdio;
@@ -361,19 +361,6 @@ async fn cmd_runs_list(
         );
     }
     Ok(())
-}
-
-/// Width budget for terminal-aware rendering. When stdout is a tty we use its
-/// real column count; otherwise (a pipe or file) we return `usize::MAX` so the
-/// truncating/wrapping call sites become no-ops and full cell content reaches
-/// the consumer — `snouty runs properties RUN | grep '<long name>'` must not
-/// silently miss a row whose NAME was wrapped or ellipsized to fit a screen.
-fn terminal_width() -> usize {
-    let term = console::Term::stdout();
-    if !term.is_term() {
-        return usize::MAX;
-    }
-    term.size().1 as usize
 }
 
 /// Compact relative age for the runs table ("21h ago", "2d ago"), trading

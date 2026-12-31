@@ -43,15 +43,16 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/antithesis_api.rs"));
 }
 
+use crate::launchers::unknown_launcher;
 use crate::ndjson::{JsonStream, json_lines};
 pub(crate) use generated::types::Params as RunParams;
 pub use generated::types::{
     BuildLogLine, CoverageModule, CoverageModuleInstance, Event, EventProperty,
     ExecuteCommandRequestSourceRunId as SourceRunId,
     ExecuteCommandRequestSourceSessionId as SourceSessionId, FaultTolerance, FirstReached,
-    LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property, PropertyStatus,
-    RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus, RunStreamNotificationType,
-    RunSummary, UsageEntry,
+    LauncherDetail, LocationCoverage, Moment, NonEventProperty, PerformanceTier, Property,
+    PropertyStatus, RegistryResponse, RunDetail, RunDetailSubStatus, RunStatus,
+    RunStreamNotificationType, RunSummary, UsageEntry,
 };
 
 /// The outcome of a launch or debugging-launch request, and the `--json` output
@@ -952,8 +953,7 @@ impl AntithesisApi {
             {
                 let body = read_error_body(response).await;
                 if serde_json::from_str::<generated::types::LaunchErrorResponse>(&body).is_ok() {
-                    return Err(user_error(format!("unknown launcher: {launcher}"))
-                        .suggestion("check the launcher name, or ask support@antithesis.com for the launchers on your tenant"));
+                    return Err(unknown_launcher(launcher));
                 }
                 return Err(format_api_error(404, &error_body_message(&body)));
             }
@@ -1407,6 +1407,52 @@ impl AntithesisApi {
         match request.send().await {
             Ok(response) => Ok(response.into_inner()),
             Err(err) => Err(self.client_error(err).await),
+        }
+    }
+
+    /// Streams the tenant's launchers. Their schemas leave out the advanced
+    /// params.
+    pub fn stream_launchers(
+        &self,
+    ) -> impl futures_util::Stream<Item = Result<LauncherDetail>> + '_ {
+        // The endpoint maximum.
+        paginate_limited(u64::MAX, 50, move |after, page_limit| async move {
+            let mut request = self.client.list_launchers().limit(page_limit);
+            if let Some(cursor) = after {
+                request = request.after(cursor);
+            }
+            match request.send().await {
+                Ok(response) => {
+                    let generated::types::LaunchersListResponse { data, next_cursor } =
+                        response.into_inner();
+                    Ok((data, next_cursor))
+                }
+                Err(err) => Err(self.client_error(err).await),
+            }
+        })
+    }
+
+    /// A launcher with its advanced params, or `None` when the tenant does
+    /// not list it.
+    ///
+    /// Observed on orbitinghail, release 70.0: an unknown name and
+    /// `debugging` answer 404 `{"message":"Resource not found"}`.
+    pub async fn get_launcher(&self, launcher: &str) -> Result<Option<LauncherDetail>> {
+        let request = self
+            .client
+            .get_launcher()
+            .launcher_name(launcher)
+            .include_advanced(true);
+        match request.send().await {
+            Ok(response) => Ok(Some(response.into_inner())),
+            Err(err) => {
+                let err = self.client_error(err).await;
+                if crate::error::api_error_status(&err) == Some(404) {
+                    Ok(None)
+                } else {
+                    Err(err)
+                }
+            }
         }
     }
 

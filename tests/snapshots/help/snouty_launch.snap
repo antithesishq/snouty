@@ -47,6 +47,15 @@ Use it to fail fast, and to debug a setup that takes too long. The default is 5
 minutes, and the range is 1 to 30 minutes. Requires tenant version 67 or newer.
   snouty launch --launcher basic_test --config ./config --setup-timeout 10m
 
+A launcher can take more flags than this page lists.
+`snouty launchers show <launcher>` lists the flags, params and defaults of one
+launcher, and `snouty launchers list` lists the launchers. Each `antithesis.*`
+param of the launcher is a flag: `antithesis.fault_overrides.none` is
+`--fault-overrides.none`. Write a value that starts with `-` as `--flag=value`.
+For example:
+  snouty launch --launcher basic_test --config ./config \
+    --fault-overrides.none '^db$'
+
 Use --param to pass other params:
   snouty launch --launcher basic_test --config ./config \
     --param my.custom.property=value

@@ -132,6 +132,19 @@ enum NewlinePolicy {
 /// terminal never re-wraps mid-word.
 const PROSE_WIDTH: usize = 100;
 
+/// Width budget for terminal-aware rendering. When stdout is a tty we use its
+/// real column count; otherwise (a pipe or file) we return `usize::MAX` so the
+/// truncating/wrapping call sites become no-ops and full cell content reaches
+/// the consumer — `snouty runs properties RUN | grep '<long name>'` must not
+/// silently miss a row whose NAME was wrapped or ellipsized to fit a screen.
+pub fn terminal_width() -> usize {
+    let term = console::Term::stdout();
+    if !term.is_term() {
+        return usize::MAX;
+    }
+    term.size().1 as usize
+}
+
 /// Wrap prose for stderr when a person is reading it.
 ///
 /// Wrapping is a property of printing, not of the message, and it applies only

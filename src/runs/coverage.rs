@@ -32,11 +32,11 @@ use serde_json::Value;
 use crate::OutputOptions;
 use crate::api::{self, AntithesisApi, CoverageModule, FirstReached, LocationCoverage as Location};
 use crate::cli::{CoverageRollup, RunsCoverageArgs};
-use crate::render::{Truncate, count, sanitize};
+use crate::render::{Truncate, count, sanitize, terminal_width};
 use crate::settings::Settings;
 use crate::tree::{self, Node, Span};
 
-use super::{format_count_si, mid_stream_error, stream_error_message, terminal_width};
+use super::{format_count_si, mid_stream_error, stream_error_message};
 
 /// One location of the stream. A `Stream_Error` line fails.
 fn parse_location(json: Value) -> Result<Location> {

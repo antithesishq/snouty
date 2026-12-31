@@ -82,6 +82,9 @@ macro_rules! help_pages {
 help_pages! {
     Launch => "launch.txt", ["launch"];
     Runs => "runs.txt", ["runs"];
+    Launchers => "launchers.txt", ["launchers"];
+    LaunchersList => "launchers_list.txt", ["launchers", "list"];
+    LaunchersShow => "launchers_show.txt", ["launchers", "show"];
     Debug => "debug.txt", ["debug"];
     Completions => "completions.txt", ["completions"];
     Validate => "validate.txt", ["validate"];

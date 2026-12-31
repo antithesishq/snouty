@@ -13,11 +13,10 @@ use jiff::{SignedDuration, Timestamp, ToSpan};
 use log::debug;
 use serde::Serialize;
 
-use super::terminal_width;
 use crate::api::{AntithesisApi, UsageEntry};
 use crate::cli::RunsUsageArgs;
 use crate::error::user_error;
-use crate::render::{OutputOptions, sanitize};
+use crate::render::{OutputOptions, sanitize, terminal_width};
 use crate::settings::Settings;
 use crate::table::{Align, Column, Table};
 use crate::time::{format_timestamp_for_display, local_calendar_date, start_of_local_calendar_day};

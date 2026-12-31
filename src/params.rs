@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+use std::sync::{PoisonError, RwLock};
+
 use jsonschema::Validator;
 use log::debug;
 use serde_json::{Map, Value};
@@ -60,6 +63,8 @@ pub const ANT_GITHUB_CALLBACK_URL: &str = "antithesis.integrations.github.callba
 pub const ANT_GITHUB_TOKEN: &str = "antithesis.integrations.github.token";
 /// Prefix of the user-defined `attrs.<name>` parameters the server records on a run.
 pub const ATTRS_PREFIX: &str = "attrs.";
+/// Prefix of the params that say who or what launched a run.
+pub const RUN_PREFIX: &str = "run.";
 /// Prefix of the version control params.
 pub const VCS_PREFIX: &str = "vcs.";
 pub const VCS_REPO_TYPE: &str = "vcs.repo_type";
@@ -257,6 +262,18 @@ impl FromIterator<KVPair> for Params {
     }
 }
 
+/// The keys that a launcher's schema marks as secret. They are global, so that
+/// each log hides them, also one that sees only the request body.
+static SECRET_KEYS: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Hides the value of the param `key` in every log from now on.
+pub fn mark_secret(key: String) {
+    SECRET_KEYS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key);
+}
+
 /// Replaces the value of each sensitive param in `json`, at any depth.
 /// Returns whether it replaced one.
 pub(crate) fn redact_sensitive(json: &mut Value) -> bool {
@@ -287,7 +304,12 @@ fn redact_map(map: &mut Map<String, Value>) -> bool {
 // A key suffix, not a file extension.
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_sensitive_key(key: &str) -> bool {
-    key.ends_with(".token") || key == ANT_REPORT_RECIPIENTS
+    key.ends_with(".token")
+        || key == ANT_REPORT_RECIPIENTS
+        || SECRET_KEYS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key)
 }
 
 /// The platform compiles each filter pattern into a 1024-byte buffer

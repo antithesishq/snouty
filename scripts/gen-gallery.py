@@ -4793,8 +4793,8 @@ def build_help_stories(d: Discovery) -> list[Story]:
             "`--performance-tier` should list the "
             "three tiers: standard, fast, and turbo. `--fault-tolerance` should list the four "
             "levels: none, resilient, high_availability, and legacy, and say what each one "
-            "injects. `--fault-exclusions` should say that the pattern is a Rust regex, "
-            "matched against the container name. No code span in a flag's help should "
+            "injects. `--fault-overrides-none` should say that the pattern is a Rust regex, "
+            "matched against the container name, unanchored. No code span in a flag's help should "
             "split across two lines. Each example for a launcher that needs a config image "
             "should pass one, so that I can copy it as written.",
             ["launch"],

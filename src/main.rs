@@ -23,9 +23,11 @@ use snouty::login::cmd_login;
 use snouty::params::{
     ANT_CONFIG_IMAGE, ANT_DEBUGGING_DURATION, ANT_DEBUGGING_INPUT_HASH, ANT_DEBUGGING_RUN_ID,
     ANT_DEBUGGING_SESSION_ID, ANT_DEBUGGING_VTIME, ANT_DESCRIPTION, ANT_DURATION,
-    ANT_EVENT_DESCRIPTION, ANT_FAULT_EXCLUSIONS, ANT_FAULT_TOLERANCE, ANT_FILTER_LOGS_MATCHING,
-    ANT_FILTER_SOURCE_MATCHING, ANT_IS_EPHEMERAL, ANT_MAX_COMPUTE_HOURS, ANT_PERFORMANCE_TIER,
-    ANT_REPORT_RECIPIENTS, ANT_SETUP_TIMEOUT, ANT_SOURCE, ANT_TEST_NAME, DuplicateKey, Params,
+    ANT_EVENT_DESCRIPTION, ANT_FAULT_EXCLUSIONS, ANT_FAULT_OVERRIDES_HIGH_AVAILABILITY,
+    ANT_FAULT_OVERRIDES_NONE, ANT_FAULT_OVERRIDES_RESILIENT, ANT_FAULT_TOLERANCE,
+    ANT_FILTER_LOGS_MATCHING, ANT_FILTER_SOURCE_MATCHING, ANT_IS_EPHEMERAL, ANT_MAX_COMPUTE_HOURS,
+    ANT_PERFORMANCE_TIER, ANT_REPORT_RECIPIENTS, ANT_SETUP_TIMEOUT, ANT_SOURCE, ANT_TEST_NAME,
+    DuplicateKey, Params,
 };
 use snouty::run_metadata::{self, Detect, RunKind};
 use snouty::settings::{Settings, UpdateChannel};
@@ -250,7 +252,20 @@ async fn cmd_launch(
         params.insert(ANT_FAULT_TOLERANCE, fault_tolerance.to_string());
     }
 
+    if let Some(pattern) = args.fault_overrides_none {
+        params.insert(ANT_FAULT_OVERRIDES_NONE, pattern);
+    }
+
+    if let Some(pattern) = args.fault_overrides_resilient {
+        params.insert(ANT_FAULT_OVERRIDES_RESILIENT, pattern);
+    }
+
+    if let Some(pattern) = args.fault_overrides_high_availability {
+        params.insert(ANT_FAULT_OVERRIDES_HIGH_AVAILABILITY, pattern);
+    }
+
     if let Some(fault_exclusions) = args.fault_exclusions {
+        eprintln!("warning: --fault-exclusions is deprecated, use --fault-overrides-none instead");
         params.insert(ANT_FAULT_EXCLUSIONS, fault_exclusions);
     }
 

@@ -275,7 +275,7 @@ class Snouty:
         for child in children:
             if isinstance(child, subprocess.Popen):
                 child.kill()
-            elif child.pid is not None:
+            elif child.pid is not None and not child.terminated:
                 # Only `finish` can reap the child: pexpect's own `kill` and
                 # `terminate` also reap it, and `finish` then raises.
                 with contextlib.suppress(ProcessLookupError):

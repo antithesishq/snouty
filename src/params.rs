@@ -175,8 +175,7 @@ impl Params {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            // A blank pattern is most likely an unset shell variable, and the
-            // server starts the run anyway.
+            // A blank pattern is most likely an unset shell variable.
             if value.trim().is_empty() {
                 return Err(user_error(format!("{key} is empty"))
                     .suggestion("provide a pattern or drop the flag"));
@@ -857,7 +856,7 @@ mod tests {
     fn validate_test_params_limits_fault_overrides_to_1024_chars_in_total() {
         let params = |len| {
             let mut params = Params::new();
-            params.insert(ANT_FAULT_OVERRIDES_NONE, "é".repeat(1000));
+            params.insert(ANT_FAULT_EXCLUSIONS, "é".repeat(1000));
             params.insert(ANT_FAULT_OVERRIDES_RESILIENT, "é".repeat(len));
             params
         };

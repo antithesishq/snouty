@@ -67,7 +67,7 @@ Options:
           Which faults to inject, by how much disruption the system must
           survive. `none`: no faults. `resilient`: degraded network links,
           thread pauses, container pauses of up to 10 seconds, CPU throttling
-          and clock jitter. `high_availability`: everything in `resilient`, plus
+          and clock skips. `high_availability`: everything in `resilient`, plus
           network partitions and killed or stopped containers or pods. `legacy`:
           all network faults and thread pausing, for a custom notebook only. To
           send a level that is not listed, use
@@ -78,18 +78,22 @@ Options:
           names match this regular expression. Matching is unanchored (use
           `^name$` to match one container exactly). A container that matches the
           patterns of several levels gets only the faults that those levels
-          share. Thread pausing and clock skips still follow --fault-tolerance.
-          Rust regex syntax: no lookaround or backreferences. Max 1024
-          characters for all fault overrides together. Requires tenant version
-          68 or newer
+          share. Thread pausing and clock skips follow --fault-tolerance in
+          every container. Rust regex syntax: no lookaround or backreferences.
+          Max 1024 characters for all fault overrides together. Requires tenant
+          version 68 or newer
       --fault-overrides-resilient <REGEX>
           Inject the `resilient` faults into the containers (or pods) whose
           names match this regular expression, in place of the level that
-          --fault-tolerance sets. The limits of --fault-overrides-none apply
+          --fault-tolerance sets. Thread pausing and clock skips still follow
+          --fault-tolerance. The pattern has the same syntax and maximum length
+          as --fault-overrides-none
       --fault-overrides-high-availability <REGEX>
           Inject the `high_availability` faults into the containers (or pods)
           whose names match this regular expression, in place of the level that
-          --fault-tolerance sets. The limits of --fault-overrides-none apply
+          --fault-tolerance sets. Thread pausing and clock skips still follow
+          --fault-tolerance. The pattern has the same syntax and maximum length
+          as --fault-overrides-none
       --fault-exclusions <FAULT_EXCLUSIONS>
           Deprecated: use --fault-overrides-none, which takes the same value
       --no-vcs

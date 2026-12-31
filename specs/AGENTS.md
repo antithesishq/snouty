@@ -115,8 +115,8 @@ fixture.
   facts:
   - `build-logs`: the run has build logs.
   - `usage`: the run has a usage entry.
-  - `instances`: how many module instances the run has. It counts at most
-    1000 for each module, so it does not tell larger runs apart.
+  - `instances`: how many module instances the run has. A run with 1000 or
+    more of one module ranks after all others, with no exact count.
   - `module-locations`: how many locations the smallest module with two files
     or more has.
 - `env_from_json_find [-smallest <field>] <key> <filter>... [-- <snouty args> -- <filter>...]`:

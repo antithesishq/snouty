@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::{
     fmt, fs,
     io::Write,
@@ -99,9 +100,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 ///
 /// Every command shares the same resolved instance (threaded by reference), so a
 /// value resolves identically no matter which code path reads it.
-///
-/// The default has nothing set. Only tests use it.
-#[derive(Default)]
+#[cfg_attr(test, derive(Default))]
 pub struct Settings {
     tenant: Option<Tagged<Tenant, SettingSource>>,
     registry: Option<Tagged<Registry, SettingSource>>,
@@ -292,6 +291,29 @@ impl Settings {
         settings.named_file =
             settings_path.map(|path| KnownPath::new(KnownPathKind::Explicit, &path).path);
         Ok(settings)
+    }
+
+    /// A `Settings` with only the server that `env_vars` name, without the
+    /// environment and the settings files of this process. For
+    /// [`crate::testutils`], which the spec harness uses outside `cfg(test)`.
+    pub(crate) fn for_server(env_vars: &HashMap<String, String>) -> Result<Self> {
+        let text = |env_var| {
+            env_vars
+                .get(env_var)
+                .map(|value| value.clone().with_tag(SettingSource::Env(env_var)))
+        };
+        Ok(Self {
+            tenant: parse_setting(text(ANTITHESIS_TENANT_VAR_NAME), str::parse)?,
+            registry: None,
+            base_url: parse_setting(text(ANTITHESIS_BASE_URL_VAR_NAME), parse_base_url)?,
+            https_proxy: parse_setting(text(ANTITHESIS_HTTPS_PROXY_VAR_NAME), parse_proxy_url)?,
+            container_engine: None,
+            update_channel: None,
+            api_cache_max_file_size: None,
+            api_cache_max_size: None,
+            files: Vec::new(),
+            named_file: None,
+        })
     }
 
     /// The resolved tenant, or `None` if unset.

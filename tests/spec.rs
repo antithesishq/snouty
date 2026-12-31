@@ -428,24 +428,18 @@ fn record_time(time: Duration, label: String) {
     COMMAND_TIMES.with_borrow_mut(|times| times.push((time, label)));
 }
 
-/// Run snouty with `args`, and run it again when it times out while a retry is
-/// left. `cache_dir` replaces the API cache of the spec.
-fn run_snouty(
-    env: &testscript_rs::TestEnvironment,
-    args: &[String],
+/// Run the command that `command` builds, and run it again when it times out
+/// while a retry is left.
+fn run_with_retries(
+    label: &str,
     stdin: Option<&[u8]>,
-    cache_dir: Option<&std::path::Path>,
+    command: impl Fn() -> std::process::Command,
 ) -> testscript_rs::Result<std::process::Output> {
-    let label = format!("snouty {}", args.join(" "));
     block_on(async {
         loop {
-            let mut cmd = snouty_cmd(env, args);
-            if let Some(dir) = cache_dir {
-                cmd.env("SNOUTY_API_CACHE_DIR", dir);
-            }
-            match run_once(cmd, stdin, &label).await? {
+            match run_once(command(), stdin, label).await? {
                 Run::Done(output) => return Ok(output),
-                Run::TimedOut { requests } => wait_for_retry(&label, &requests).await?,
+                Run::TimedOut { requests } => wait_for_retry(label, &requests).await?,
             }
         }
     })
@@ -457,7 +451,8 @@ fn cmd_snouty(
 ) -> testscript_rs::Result<()> {
     let expanded: Vec<String> = args.iter().map(|a| env.substitute_env_vars(a)).collect();
     let stdin = env.next_stdin.take();
-    let output = run_snouty(env, &expanded, stdin.as_deref(), None)?;
+    let label = format!("snouty {}", expanded.join(" "));
+    let output = run_with_retries(&label, stdin.as_deref(), || snouty_cmd(env, &expanded))?;
     let success = output.status.success();
     let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
     let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -623,11 +618,15 @@ fn probe_matches(
     let args: Vec<String> = args.iter().map(|a| env.substitute_env_vars(a)).collect();
     // A cache of its own keeps the probe from answering later commands.
     let cache_dir = env.current_dir.join("probe-api-cache");
-    let output = run_snouty(env, &args, None, Some(&cache_dir))?;
+    let label = format!("snouty {}", args.join(" "));
+    let output = run_with_retries(&label, None, || {
+        let mut cmd = snouty_cmd(env, &args);
+        cmd.env("SNOUTY_API_CACHE_DIR", &cache_dir);
+        cmd
+    })?;
     if !output.status.success() {
         return Err(err(format!(
-            "snouty {} failed:\n{}",
-            args.join(" "),
+            "{label} failed:\n{}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }

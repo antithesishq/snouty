@@ -1,14 +1,17 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use color_eyre::eyre::OptionExt;
+
 #[cfg(test)]
 pub mod auth;
 pub mod fake_secrets;
 
-use crate::api::{AntithesisApi, ResponseCache, normalize_base_url};
+use crate::api::{AntithesisApi, ResponseCache};
 use crate::auth::AuthenticationInfo;
 use crate::container::{ContainerRuntime, DockerRuntime, PodmanRuntime, docker_is_podman};
 pub use crate::env::TEST_SECOND_MS_VAR_NAME;
@@ -24,16 +27,19 @@ pub async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Re
     test_client().get(url).send().await
 }
 
-/// A client for the API at `base_url` that sends each request to the server.
-pub fn uncached_api(
-    settings: &Settings,
-    base_url: &reqwest::Url,
-    api_key: String,
-) -> color_eyre::Result<AntithesisApi> {
-    AntithesisApi::build_at(
-        normalize_base_url(base_url),
-        settings,
-        AuthenticationInfo::ApiKey { api_key },
+/// A client for the server that a snouty with only `env_vars` uses. It sends
+/// each request to the server.
+// The spec harness passes a map with the default hasher.
+#[allow(clippy::implicit_hasher)]
+pub fn uncached_api(env_vars: &HashMap<String, String>) -> color_eyre::Result<AntithesisApi> {
+    let api_key = env_vars
+        .get("ANTITHESIS_API_KEY")
+        .ok_or_eyre("ANTITHESIS_API_KEY is not set")?;
+    AntithesisApi::build(
+        &Settings::for_server(env_vars)?,
+        AuthenticationInfo::ApiKey {
+            api_key: api_key.clone(),
+        },
         false,
         ResponseCache::Disabled,
     )

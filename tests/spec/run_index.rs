@@ -7,25 +7,24 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
 
-use color_eyre::eyre::OptionExt;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use snouty::api::{AntithesisApi, CoverageModule, RunStatus, RunsFilterOptions};
 use snouty::error::api_error_status;
-use snouty::settings::Settings;
 use snouty::testutils::uncached_api;
 use testscript_rs::TestEnvironment;
 
-use super::{
-    COMMAND_TIMEOUT, block_on, err, is_staging, json_matches, record_time, wait_for_retry,
-};
+use super::{COMMAND_TIMEOUT, block_on, err, json_matches, record_time, wait_for_retry};
 
 const INDEXED_RUNS: u64 = 100;
 /// How many runs the index reads at the same time. Staging answers more reads
 /// at once more slowly.
 const PARALLEL_READS: usize = 8;
-/// The most instances that the index counts of one module: one page of the
-/// API.
+/// The index stops the count of a module's instances here, which is one page
+/// of the API.
 const MAX_COUNTED_INSTANCES: usize = 1000;
+/// The value of a run with a module that reaches [`MAX_COUNTED_INSTANCES`]. It
+/// ranks the run after each run with an exact count.
+const UNCOUNTED_INSTANCES: i64 = i64::MAX;
 
 /// A number that the index reads for a run. A run that has no such data does
 /// not have the fact.
@@ -35,8 +34,7 @@ enum Fact {
     BuildLogs,
     /// 1 for a run with a usage entry.
     Usage,
-    /// The number of module instances, with at most [`MAX_COUNTED_INSTANCES`]
-    /// of each module.
+    /// The number of module instances, or [`UNCOUNTED_INSTANCES`].
     Instances,
     /// The number of locations in the smallest module that lists two files or
     /// more. A module built without debug info lists one file, with no name.
@@ -169,11 +167,16 @@ impl RunIndex {
             Fact::Instances => {
                 let mut instances = 0;
                 for module in self.modules(api, run_id).await?.iter() {
-                    instances += api
+                    let page: Vec<_> = api
                         .stream_module_instances(run_id, &module.module_id)
                         .take(MAX_COUNTED_INSTANCES)
-                        .try_fold(0, async |count, _| Ok(count + 1))
+                        .try_collect()
                         .await?;
+                    if page.len() == MAX_COUNTED_INSTANCES {
+                        instances = UNCOUNTED_INSTANCES;
+                        break;
+                    }
+                    instances += i64::try_from(page.len())?;
                 }
                 (instances > 0).then_some(instances)
             }
@@ -220,24 +223,6 @@ thread_local! {
     static RUN_INDEX: RefCell<RunIndex> = RefCell::default();
 }
 
-/// A client for the server that the spec's snouty commands use.
-fn api_client(env: &TestEnvironment) -> color_eyre::Result<AntithesisApi> {
-    let settings = if is_staging() {
-        Settings::resolve(None)?
-    } else {
-        Settings::default()
-    };
-    let base_url = match env.env_vars.get("ANTITHESIS_BASE_URL") {
-        Some(url) => url.parse()?,
-        None => settings.require_base_url()?,
-    };
-    let api_key = env
-        .env_vars
-        .get("ANTITHESIS_API_KEY")
-        .ok_or_eyre("ANTITHESIS_API_KEY is not set; put mock-runs-server before find-run")?;
-    uncached_api(&settings, &base_url, api_key.clone())
-}
-
 /// `find-run <fact> [-prefer <n>] [<filter>...]`: store the ID of the newest
 /// completed run that has the fact and matches each filter as `$R_run_id`.
 /// With `-prefer`, take the newest run whose value is at most `n`, or, when
@@ -258,7 +243,7 @@ pub fn cmd_find_run(env: &mut TestEnvironment, args: &[String]) -> testscript_rs
         }
     };
     let fact: Fact = fact.parse().map_err(fail)?;
-    let api = api_client(env).map_err(|e| fail(format!("{e:#}")))?;
+    let api = uncached_api(&env.env_vars).map_err(|e| fail(format!("{e:#}")))?;
 
     let start = Instant::now();
     RUN_INDEX.with_borrow_mut(|index| {

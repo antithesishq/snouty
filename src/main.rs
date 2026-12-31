@@ -19,6 +19,7 @@ use snouty::config;
 use snouty::container;
 use snouty::docs;
 use snouty::error::user_error;
+use snouty::launchers::{self, LauncherParams};
 use snouty::login::cmd_login;
 use snouty::params::{
     ANT_CONFIG_IMAGE, ANT_DEBUGGING_DURATION, ANT_DEBUGGING_INPUT_HASH, ANT_DEBUGGING_RUN_ID,
@@ -126,6 +127,9 @@ async fn run(cli: Cli) -> Result<()> {
             cmd_launch(args, &settings?, output).await
         }
         Commands::Runs { command } => snouty::runs::cmd_runs(command, &settings?, output).await,
+        Commands::Launchers { command } => {
+            launchers::cmd_launchers(command, &settings?, output).await
+        }
         Commands::Debug(args) => {
             info!("starting debug session");
             cmd_debug(args, &settings?, output).await
@@ -265,13 +269,75 @@ async fn cmd_launch(
         None
     };
 
+    let has_launcher_param = args
+        .params
+        .iter()
+        .any(|param| launchers::is_launcher_param(&param.key));
     params
         .extend_checked(args.params.into_iter().collect())
         .map_err(param_overrides_flag)?;
 
-    if params.is_empty() {
+    if params.is_empty() && args.launcher_flags.is_empty() {
         return Err(user_error("invalid arguments: no parameters provided"));
     }
+
+    params.validate_test_params()?;
+
+    let api = if args.launcher_flags.is_empty() {
+        require_config_image(&launcher, &params)?;
+        let api = AntithesisApi::new(settings, verbose)?;
+        if has_launcher_param {
+            // Only a check, so the launch goes on without it.
+            let detail = api.get_launcher(&launcher).await;
+            match detail
+                .and_then(|detail| detail.as_ref().map(LauncherParams::try_from).transpose())
+            {
+                Ok(Some(launcher_params)) => launcher_params.check(&mut params)?,
+                // The launch itself reports an unknown launcher.
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("warning: could not check the params of {launcher}: {err:#}");
+                }
+            }
+        }
+        api
+    } else {
+        // The flags come first: a flag with a typo can be the reason that
+        // another one is missing.
+        let names: Vec<String> = args
+            .launcher_flags
+            .iter()
+            .map(|flag| format!("--{}", flag.name))
+            .collect();
+        let explain = |err: Report| {
+            err.note(format!(
+                "snouty has no flag {}, so it looks for it on the launcher {launcher}",
+                names.join(" or ")
+            ))
+        };
+        let api = AntithesisApi::new(settings, verbose).map_err(explain)?;
+        // A tenant that publishes no launchers can still have this one.
+        let detail = api
+            .get_launcher(&launcher)
+            .await
+            .and_then(|detail| {
+                detail.ok_or_else(|| {
+                    user_error(format!("the tenant does not list the launcher {launcher}"))
+                        .suggestion(
+                            "run `snouty launchers list` to see the launchers that it lists",
+                        )
+                })
+            })
+            .map_err(explain)?;
+        let launcher_params = LauncherParams::try_from(&detail)?;
+        params
+            .extend_checked(launcher_params.resolve_flags(args.launcher_flags)?)
+            .map_err(param_overrides_flag)?;
+        launcher_params.check(&mut params)?;
+        params.validate_test_params()?;
+        require_config_image(&launcher, &params)?;
+        api
+    };
 
     // A user value replaces the detected one.
     params.merge_defaults(run_metadata::detect(
@@ -282,18 +348,6 @@ async fn cmd_launch(
         },
     ));
 
-    params.validate_test_params()?;
-
-    if matches!(launcher.as_str(), "basic_test" | "basic_k8s_test")
-        && !params.contains_key(ANT_CONFIG_IMAGE)
-    {
-        return Err(user_error(format!(
-            "invalid arguments: the {launcher} launcher requires a config image"
-        ))
-        .suggestion("pass --config or --config-image"));
-    }
-
-    let api = AntithesisApi::new(settings, verbose)?;
     if let Some((detected, name)) = config_image {
         let registry = snouty::registry::launch_registry(settings, &api).await?;
         let image_ref = container::config_image_ref(&registry, &name);
@@ -385,6 +439,18 @@ async fn cmd_launch(
         println!("Test run started: run_id (unknown)");
     }
 
+    Ok(())
+}
+
+/// Fails when `launcher` needs a config image and `params` has none.
+fn require_config_image(launcher: &str, params: &Params) -> Result<()> {
+    if matches!(launcher, "basic_test" | "basic_k8s_test") && !params.contains_key(ANT_CONFIG_IMAGE)
+    {
+        return Err(user_error(format!(
+            "invalid arguments: the {launcher} launcher requires a config image"
+        ))
+        .suggestion("pass --config or --config-image"));
+    }
     Ok(())
 }
 

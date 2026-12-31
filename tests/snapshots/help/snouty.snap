@@ -8,6 +8,8 @@ Usage: snouty [OPTIONS] <COMMAND>
 Commands:
   launch             Launch a test run
   runs               Interact with test runs
+  launchers          See the test launchers of your tenant, and the flags of
+                     each
   debug              Launch a debugging session
   completions        Output shell completions
   validate           Validate local Antithesis setup

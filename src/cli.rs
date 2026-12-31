@@ -6,7 +6,7 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
@@ -17,6 +17,7 @@ use crate::api::{
 
 use crate::docker_credential::HELPER_NAME;
 use crate::help::{self, Attach};
+use crate::launchers::LauncherFlag;
 use crate::params::MAX_SETUP_TIMEOUT_MINUTES;
 use crate::render::{self, CodeSpans};
 use crate::runs::usage::Rollup;
@@ -265,6 +266,12 @@ pub enum Commands {
         command: Option<RunsCommands>,
     },
 
+    /// See the test launchers of your tenant, and the flags of each
+    Launchers {
+        #[command(subcommand)]
+        command: LaunchersCommands,
+    },
+
     /// Launch a debugging session
     #[command(arg = json(JsonShape::Object))]
     Debug(DebugArgs),
@@ -359,6 +366,21 @@ pub enum Commands {
     Example,
 }
 
+#[derive(Subcommand)]
+pub enum LaunchersCommands {
+    /// List the test launchers of your tenant
+    #[command(arg = json(JsonShape::Lines))]
+    List,
+
+    /// Show the launch flags and params that a launcher takes
+    #[command(arg = json(JsonShape::Object))]
+    Show {
+        /// Launcher name, as `snouty launchers list` shows it
+        #[arg(value_parser = parse_launcher_name)]
+        launcher: String,
+    },
+}
+
 /// What a command prints with `--json`.
 #[derive(Clone, Copy)]
 enum JsonShape {
@@ -442,6 +464,101 @@ pub fn command() -> clap::Command {
     help::attach(Cli::command(), Attach::Deferred)
 }
 
+/// The long flags that `snouty launch` itself defines.
+pub fn launch_flags() -> impl Iterator<Item = &'static str> {
+    tree::find(&["launch"])
+        .expect("snouty has a launch command")
+        .get_arguments()
+        .filter(|arg| !arg.is_hide_set())
+        .filter_map(clap::Arg::get_long)
+}
+
+/// Adds the long flag `spelling` to the launch command. It names the flag that
+/// has `-` for each `_`, as the keys of the params have `_`. When the command
+/// has no such flag, the new one has its `--name` as its id, which no field of
+/// [`LaunchArgs`] can have.
+fn add_launch_flag(launch: clap::Command, spelling: &str) -> clap::Command {
+    let name = spelling.replace('_', "-");
+    let defined = launch
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(&name))
+        .map(|arg| arg.get_id().clone());
+    let id = defined
+        .clone()
+        .unwrap_or_else(|| clap::Id::from(format!("--{name}")));
+    let launch = if defined.is_some() {
+        launch
+    } else {
+        launch.arg(
+            clap::Arg::new(id.clone())
+                .long(name.clone())
+                .num_args(0..=1)
+                .allow_negative_numbers(true)
+                .hide(true),
+        )
+    };
+    if spelling == name {
+        return launch;
+    }
+    launch.mut_arg(id, |arg| arg.alias(spelling.to_owned()))
+}
+
+/// Parses `args`. The launch command accepts any long flag, because only the
+/// tenant knows the flags of a launcher: each one that `snouty launch` does
+/// not define goes to [`LaunchArgs::launcher_flags`].
+fn parse_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+    // clap has no catch-all for flags, so add each one that it refuses and
+    // parse again.
+    let mut spellings: Vec<String> = Vec::new();
+    let matches = loop {
+        let command = ["launch", "run"].iter().fold(command(), |command, path| {
+            tree::mut_at(command, &[path], |launch| {
+                spellings
+                    .iter()
+                    .fold(launch, |launch, spelling| add_launch_flag(launch, spelling))
+            })
+        });
+        match command.try_get_matches_from(args) {
+            Ok(matches) => break matches,
+            Err(err) => match unknown_long_flag(&err) {
+                // Another command refuses the flag again.
+                Some(spelling) if !spellings.contains(&spelling) => spellings.push(spelling),
+                _ => return Err(err),
+            },
+        }
+    };
+    reject_json(&matches)?;
+    let mut cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut command()))?;
+    if let (Commands::Launch(args) | Commands::Run(args), Some((_, matches))) =
+        (&mut cli.command, matches.subcommand())
+    {
+        args.launcher_flags = matches
+            .ids()
+            .filter_map(|id| {
+                Some(LauncherFlag {
+                    name: id.as_str().strip_prefix("--")?.to_owned(),
+                    value: matches.get_one::<String>(id.as_str()).cloned(),
+                })
+            })
+            .collect();
+    }
+    Ok(cli)
+}
+
+/// The name of the long flag that `err` refuses as unknown.
+fn unknown_long_flag(err: &clap::Error) -> Option<String> {
+    if err.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    match err.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(arg)) => {
+            let name = arg.strip_prefix("--")?;
+            (!name.is_empty()).then(|| name.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// Parses the command line, with the long help of [`command`]. The long help
 /// is rendered at run time, so the derive's `Cli::parse` cannot set it.
 ///
@@ -455,11 +572,7 @@ pub fn parse() -> Cli {
     if as_helper {
         args.splice(..1, ["snouty", "docker-credential"].map(OsString::from));
     }
-    let parsed = command().try_get_matches_from(args).and_then(|matches| {
-        reject_json(&matches)?;
-        Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut command()))
-    });
-    match parsed {
+    match parse_from(&args) {
         Ok(cli) => cli,
         // The helper protocol reads an error from stdout. The exit status
         // still fails the action when stdout is closed.
@@ -494,6 +607,12 @@ pub fn parse() -> Cli {
 /// to a different endpoint.
 fn parse_run_id(value: &str) -> Result<String, String> {
     parse_path_segment(value, "run ID")
+}
+
+/// clap value parser for a launcher name, which is a path segment too. See
+/// [`parse_run_id`].
+fn parse_launcher_name(value: &str) -> Result<String, String> {
+    parse_path_segment(value, "launcher name")
 }
 
 /// clap value parser for a property ID, which is a path segment too. See
@@ -798,6 +917,10 @@ pub struct LaunchArgs {
     /// Extra parameters as key=value pairs (repeatable)
     #[arg(long = "param")]
     pub params: Vec<KVPair>,
+
+    /// The flags that only the launcher can define. [`parse`] fills them in.
+    #[arg(skip)]
+    pub launcher_flags: Vec<LauncherFlag>,
 }
 
 #[derive(Args)]

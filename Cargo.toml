@@ -45,7 +45,7 @@ anstream = "1"
 base64 = "0.23"
 bytesize = "2"
 jiff = { version = "1", features = ["serde"] }
-clap = { version = "4", features = ["derive", "wrap_help"] }
+clap = { version = "4", features = ["derive", "string", "wrap_help"] }
 clap_complete = "4"
 getrandom = "0.4"
 env_logger = { version = "0.11", default-features = false }
@@ -120,6 +120,8 @@ rustix = { version = "1", features = ["fs"] }
 lcov = "0.8.2"
 # Random names for the body files of the API cache.
 uuid = { version = "1", features = ["v4"] }
+# The similarity that clap uses, to suggest a launcher's flag.
+strsim = "0.11"
 
 # See the global_allocator in main.rs.
 [target.'cfg(target_env = "musl")'.dependencies]

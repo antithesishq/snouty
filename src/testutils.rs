@@ -655,6 +655,9 @@ pub fn filtered_path_without_binary(binary: &str) -> Option<String> {
 ///   for any other known run, 404 for an unknown run
 /// - `GET  /api/v0/usage` — paginated usage entries
 /// - `GET  /api/v0/usage/{run_id}` — one usage entry (404 for any other run)
+/// - `GET  /api/v0/launchers` — [`MOCK_LAUNCHERS`]
+/// - `GET  /api/v0/launchers/{launcher_name}` — one launcher (404 for any
+///   other name)
 /// - `GET  /api/v0/registry` — the `antithesis` registry of the tenant
 ///   `testtenant`
 /// - `GET  /auth/cli/config` — `{"port_strategy":"disabled"}`
@@ -917,6 +920,23 @@ fn mock_route(
             let (s, b) = mock_route_list_runs(query, empty);
             (s, b, json, NO_CACHE_CACHE_CONTROL)
         }
+        ("GET", "/api/v0/launchers") => {
+            let body = if empty {
+                r#"{"data":[],"next_cursor":null}"#.to_string()
+            } else {
+                format!(r#"{{"data":{MOCK_LAUNCHERS},"next_cursor":null}}"#)
+            };
+            (200, body, json, NO_CACHE_CACHE_CONTROL)
+        }
+        ("GET", p) if p.starts_with("/api/v0/launchers/") => {
+            let name = &p["/api/v0/launchers/".len()..];
+            let launchers: Vec<serde_json::Value> = serde_json::from_str(MOCK_LAUNCHERS).unwrap();
+            let (s, b) = match launchers.iter().find(|launcher| launcher["name"] == name) {
+                Some(launcher) => (200, launcher.to_string()),
+                None => (404, MOCK_BARE_404_BODY.to_string()),
+            };
+            (s, b, json, NO_CACHE_CACHE_CONTROL)
+        }
         ("GET", "/api/v0/usage") => (
             200,
             mock_route_list_usage(query, empty),
@@ -1173,6 +1193,27 @@ const MOCK_USAGE: &[(&str, f64, &str, &str)] = &[
         "2026-01-15T06:00:00Z",
     ),
 ];
+
+/// Some of the params of two launchers, as orbitinghail, release 70.0,
+/// reports them, with short descriptions.
+const MOCK_LAUNCHERS: &str = r#"[
+  {"name": "basic_test", "display_name": "Basic Test", "description": "Run a compose config",
+   "param_schema": {"type": "object", "properties": {"params": {
+     "type": "object", "additionalProperties": {}, "properties": {
+       "antithesis.max_compute_hours": {"type": "number", "default": 16, "description": "Compute hours for the run."},
+       "antithesis.setup_timeout": {"type": "number", "default": 5, "description": "Setup time, in minutes."},
+       "antithesis.fault_overrides.none": {"type": "string", "description": "Containers that run without faults.", "x-advanced": true}
+   }}}}},
+  {"name": "advanced_test", "display_name": "Advanced Docker Compose test", "description": "Configurable faults",
+   "param_schema": {"type": "object", "properties": {"params": {
+     "type": "object", "additionalProperties": {}, "properties": {
+       "antithesis.performance_tier": {"type": "string", "enum": ["standard", "fast", "turbo"], "default": "standard", "description": "Higher tiers explore faster."},
+       "antithesis.fault_overrides.none": {"type": "string", "description": "Containers that run without faults.", "x-advanced": true},
+       "antithesis.is_ephemeral": {"type": "boolean", "default": false, "x-advanced": true},
+       "custom.timing_fuzzing": {"type": "boolean", "default": false, "description": "Perturb the scheduling.", "x-advanced": true},
+       "custom.enabled_faults": {"type": "string", "default": "network,container_stop", "description": "Faults to enable."}
+   }}}}}
+]"#;
 
 /// Pages of at most 2 entries, so that a period can span two pages. The
 /// cursor is the offset of the next page. `start_time` and `end_time` select

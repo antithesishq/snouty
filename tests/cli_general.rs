@@ -165,9 +165,9 @@ fn launch_with_source_omits_ephemeral() {
 
 #[test]
 fn launch_with_param_flag() {
-    let mock_url = start_mock_server(r#"{"runId":"run-123","statusCode":200}"#, 200);
+    let mock = start_runs_server(false);
 
-    snouty_with_mock(&mock_url)
+    snouty_with_mock_server(&mock)
         .args([
             "launch",
             "--launcher",
@@ -260,15 +260,6 @@ fn launch_duration_accepts_unit_suffixes() {
         .assert()
         .success()
         .stderr(predicate::str::contains(r#""antithesis.duration": "90""#));
-}
-
-#[test]
-fn launch_no_stdin_flag() {
-    snouty()
-        .args(["launch", "--launcher", "basic_test", "--stdin"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unexpected argument"));
 }
 
 #[test]

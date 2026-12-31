@@ -1,0 +1,8 @@
+Show the launch flags and params that a launcher takes.
+
+Each entry is written as `{{ t("launch")? }}` takes it: a flag, such as `--performance-tier <standard|fast|turbo>`, or `--param key=<value>` for a param with no flag. Then come its default and its description. A launcher can take `antithesis.*` params that it does not list, such as `antithesis.test_name`.
+
+With {{ t("--json")? }}, `param_schema` is the OpenAPI schema of the launcher's params.
+
+Examples:
+  {{ t("snouty launchers show basic_test")? }}

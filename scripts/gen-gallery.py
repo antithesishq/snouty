@@ -3168,6 +3168,25 @@ def build_stories(d: Discovery, guard: LaunchGuard | None = None) -> list[Story]
             ],
             all_created_within(d.window_after, d.window_before),
         ),
+        # -- launchers ------------------------------------------------------
+        Story(
+            "launchers-list",
+            "See the launchers of my tenant",
+            "I want to know which test launchers I can use.",
+            "A LAUNCHER/NAME/DESCRIPTION table with basic_test in it, and the count on stderr.",
+            ["launchers", "list"],
+            non_empty_table,
+        ),
+        Story(
+            "launchers-show",
+            "See the flags of a launcher",
+            "I want to launch with basic_test, and need to know its flags and their defaults.",
+            "The launcher's name and description, then each param as `snouty launch` takes it, "
+            "such as `--setup-timeout <DURATION> [default: 5m]`, with its description. The "
+            "advanced params are in a section of their own.",
+            ["launchers", "show", "basic_test"],
+            succeeds_with("--max-compute-hours <NUMBER>", "Advanced params:"),
+        ),
         # -- usage ----------------------------------------------------------
         Story(
             "runs-usage",
@@ -4597,6 +4616,13 @@ def build_help_stories(d: Discovery) -> list[Story]:
             ["runs", "list", "-n", "6"],
             samples=[("with --detail", ["runs", "list", "-n", "3", "--detail"])],
             align=("RUN ID", "STATUS", "CREATED", "LAUNCHER", "RUN"),
+        ),
+        _help_story(
+            "help-launchers-show",
+            "Learn how to read a launcher's flags",
+            "I want to know how the entries of `launchers show` map to `snouty launch`.",
+            ["launchers", "show"],
+            ["launchers", "show", "basic_test"],
         ),
         _help_story(
             "help-runs-usage",

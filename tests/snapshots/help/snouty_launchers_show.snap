@@ -1,0 +1,34 @@
+---
+source: tests/help_snapshots.rs
+---
+Show the launch flags and params that a launcher takes.
+
+Each entry is written as `launch` takes it: a flag, such as
+`--performance-tier <standard|fast|turbo>`, or `--param key=<value>` for a param
+with no flag. Then come its default and its description. A launcher can take
+`antithesis.*` params that it does not list, such as `antithesis.test_name`.
+
+With --json, `param_schema` is the OpenAPI schema of the launcher's params.
+
+Examples:
+  snouty launchers show basic_test
+
+Usage: snouty launchers show [OPTIONS] <LAUNCHER>
+
+Arguments:
+  <LAUNCHER>
+          Launcher name, as `snouty launchers list` shows it
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Print one JSON object
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

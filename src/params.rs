@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use jsonschema::Validator;
 use log::debug;
 use serde_json::{Map, Value};
@@ -60,6 +62,8 @@ pub const ANT_GITHUB_CALLBACK_URL: &str = "antithesis.integrations.github.callba
 pub const ANT_GITHUB_TOKEN: &str = "antithesis.integrations.github.token";
 /// Prefix of the user-defined `attrs.<name>` parameters the server records on a run.
 pub const ATTRS_PREFIX: &str = "attrs.";
+/// Prefix of the params that say who or what launched a run.
+pub const RUN_PREFIX: &str = "run.";
 /// Prefix of the version control params.
 pub const VCS_PREFIX: &str = "vcs.";
 pub const VCS_REPO_TYPE: &str = "vcs.repo_type";
@@ -99,6 +103,8 @@ pub struct DuplicateKey(pub String);
 #[derive(Debug, Clone, Default)]
 pub struct Params {
     inner: Map<String, Value>,
+    /// The keys that a launcher's schema marks as secret.
+    secrets: HashSet<String>,
 }
 
 impl Params {
@@ -238,11 +244,21 @@ impl Params {
         Ok(())
     }
 
+    /// Hides the value of `key` from [`Self::to_redacted_map`].
+    pub fn mark_secret(&mut self, key: String) {
+        self.secrets.insert(key);
+    }
+
     /// Get a redacted copy of the params for safe display in logs/CI.
     /// Sensitive fields (tokens, emails) are replaced with "[REDACTED]".
     pub fn to_redacted_map(&self) -> Map<String, Value> {
         let mut map = self.inner.clone();
         redact_map(&mut map);
+        for key in &self.secrets {
+            if let Some(value) = map.get_mut(key) {
+                *value = Value::String(REDACTED.to_owned());
+            }
+        }
         map
     }
 }
@@ -253,9 +269,14 @@ impl FromIterator<KVPair> for Params {
             .into_iter()
             .map(|KVPair { key, value }| (key, Value::String(value)))
             .collect();
-        Self { inner }
+        Self {
+            inner,
+            secrets: HashSet::new(),
+        }
     }
 }
+
+const REDACTED: &str = "[REDACTED]";
 
 /// Replaces the value of each sensitive param in `json`, at any depth.
 /// Returns whether it replaced one.
@@ -275,7 +296,7 @@ fn redact_map(map: &mut Map<String, Value>) -> bool {
     map.iter_mut()
         .map(|(key, value)| {
             if is_sensitive_key(key) {
-                *value = Value::String("[REDACTED]".to_owned());
+                *value = Value::String(REDACTED.to_owned());
                 true
             } else {
                 redact_sensitive(value)

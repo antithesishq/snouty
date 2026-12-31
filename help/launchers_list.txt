@@ -1,0 +1,6 @@
+List the test launchers of your tenant.
+
+Columns: LAUNCHER, NAME, DESCRIPTION. LAUNCHER is the value for `{{ t("snouty launch --launcher <launcher> --config ./config")? }}`. Use `{{ t("snouty launchers show <launcher>")? }}` for the flags and params of one launcher.
+
+Examples:
+  {{ t("snouty launchers list")? }}

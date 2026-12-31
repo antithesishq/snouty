@@ -1,0 +1,7 @@
+See the test launchers of your tenant, and the flags and params that each takes.
+
+A launcher defines how Antithesis runs a test, such as which faults it injects. Use `{{ t("snouty launch --launcher <launcher> --config ./config")? }}` to launch a test run with one.
+
+Examples:
+  {{ t("snouty launchers list")? }}
+  {{ t("snouty launchers show basic_test")? }}

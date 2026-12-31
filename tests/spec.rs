@@ -512,7 +512,7 @@ fn cmd_mock_server(
             let _ = Read::read(&mut stream, &mut buf);
 
             let response = if n < rate_limited {
-                "HTTP/1.1 429\r\nContent-Length: 0\r\n\r\n".to_owned()
+                "HTTP/1.1 429\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned()
             } else {
                 let (status, header, body) = match &version_body {
                     Some(version_body) if buf.starts_with(b"GET /api/version ") => {
@@ -521,7 +521,7 @@ fn cmd_mock_server(
                     _ => (status, header.as_str(), &body),
                 };
                 format!(
-                    "HTTP/1.1 {status}\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\n{header}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len(),
                 )
             };

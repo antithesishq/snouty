@@ -9,11 +9,9 @@ use serde::Serialize;
 
 use crate::OutputOptions;
 use crate::api::{self, AntithesisApi, CoverageModule, CoverageModuleInstance, RunStatus};
-use crate::render::{count, sanitize};
+use crate::render::{count, sanitize, terminal_width};
 use crate::settings::Settings;
 use crate::table::{Align, Column, Fit, Table};
-
-use super::terminal_width;
 
 /// How many instance lists `runs modules --detail` reads at the same time.
 const INSTANCE_REQUESTS: usize = 8;

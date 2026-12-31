@@ -1,0 +1,27 @@
+---
+source: tests/help_snapshots.rs
+---
+List the test launchers of your tenant.
+
+Columns: LAUNCHER, NAME, DESCRIPTION. LAUNCHER is the value for
+`snouty launch --launcher <launcher> --config ./config`. Use
+`snouty launchers show <launcher>` for the flags and params of one launcher.
+
+Examples:
+  snouty launchers list
+
+Usage: snouty launchers list [OPTIONS]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+      --json
+          Print NDJSON: one JSON object per line
+
+      --verbose
+          Log API requests to stderr (authentication tokens redacted)
+
+      --settings <SETTINGS>
+          Path to a settings file that overrides the global settings file
+          (overrides SNOUTY_SETTINGS_PATH)

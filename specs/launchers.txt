@@ -1,0 +1,101 @@
+# snouty launchers
+#
+# launchers list and show read the tenant's test launchers
+# (`GET /api/v0/launchers` and `GET /api/v0/launchers/{launcher_name}`), and
+# launch takes each `antithesis.*` param of a launcher as a flag.
+
+mock-runs-server
+snouty launchers list
+stdout '^LAUNCHER +NAME +DESCRIPTION$'
+stdout '^basic_test '
+stderr '^\d+ launchers?$'
+snouty --json launchers list
+stdout '^\{"name":"basic_test",.*"description":.*\}$'
+
+snouty launchers show basic_test
+stdout '^Launcher +basic_test$'
+stdout '^  --max-compute-hours <NUMBER> \[default: \d+\]$'
+stdout '^  --setup-timeout <DURATION> \[default: \d+m\]$'
+snouty --json launchers show basic_test
+stdout '"param_schema": \{'
+
+! snouty launchers show no_such_launcher
+stderr 'unknown launcher: no_such_launcher'
+stderr -literal 'snouty launchers list'
+
+# Another command refuses an unknown flag at once.
+! snouty runs list --no-such-flag x
+stderr "unexpected argument '--no-such-flag' found"
+
+# No `snouty launch` may run with the real staging credentials.
+[staging] skip
+
+mock-runs-server
+# A flag that neither snouty nor the launcher defines, or a value that the
+# launcher does not take, fails before the launch.
+! snouty launch --launcher advanced_test --no-such-flag x
+stderr "unexpected argument '--no-such-flag'"
+! stderr 'Requesting Antithesis test run'
+! snouty launch --launcher advanced_test --param custom.timing_fuzzing=maybe
+stderr "invalid value 'maybe' for custom.timing_fuzzing"
+! stderr 'Requesting Antithesis test run'
+! snouty launch --launcher no_such_launcher --no-such-flag x
+stderr 'the tenant does not list the launcher no_such_launcher'
+stderr 'snouty has no flag --no-such-flag'
+! snouty launch --launcher basic_test --antithesis.duration 30
+stderr "unexpected argument '--antithesis.duration'"
+
+# A launcher's flag works before and after the built-in flags, and with `=`.
+snouty launch --fault-overrides.none '^db=1$' --launcher advanced_test --test-name smoke
+stderr -literal '"antithesis.fault_overrides.none": "^db=1$"'
+stderr '"antithesis.test_name": "smoke"'
+stdout '^Test run started: run_id '
+snouty launch --launcher=advanced_test --fault-overrides.none=-db
+stderr '"antithesis.fault_overrides.none": "-db"'
+
+# An underscore is the same as a dash, in the launcher's flags and the built-in
+# ones.
+snouty launch --launcher advanced_test --fault_overrides.none a --performance_tier fast
+stderr '"antithesis.fault_overrides.none": "a"'
+stderr '"antithesis.performance_tier": "fast"'
+! snouty launch --launcher advanced_test --fault-overrides.none a --fault_overrides.none b
+stderr 'cannot be used multiple times'
+
+# The same param from a flag and from --param is an error, and so is a
+# repeated flag.
+! snouty launch --launcher advanced_test --fault-overrides.none a --param antithesis.fault_overrides.none=b
+stderr 'cannot be overridden via --param'
+! snouty launch --launcher advanced_test --fault-overrides.none a --fault-overrides.none b
+stderr 'cannot be used multiple times'
+
+# A flag can have the name of a field that is not a flag, or mix dashes and
+# underscores.
+! snouty launch --launcher advanced_test --params a=b
+stderr -literal 'did you mean `--param`?'
+snouty launch --launcher advanced_test --max-compute_hours 24
+stderr '"antithesis.max_compute_hours": "24"'
+
+# A close flag is suggested.
+! snouty launch --launcher advanced_test --fault-overrides-none a
+stderr -literal '--fault-overrides.none <STRING>'
+
+# A param that the launcher does not list is a warning. The run's metadata is
+# not a param of the launcher.
+snouty launch --launcher advanced_test --param custom.no_such_param=1 --param attrs.team=payments
+stderr '^warning: advanced_test does not list the param custom.no_such_param'
+! stderr 'does not list the param attrs'
+
+# Without a param to check, the launch does not read the launcher.
+snouty --verbose launch --launcher advanced_test --performance-tier fast --param attrs.team=payments
+! stderr '/api/v0/launchers/'
+
+# A failed check does not stop the launch.
+mock-server 200 '{"message":"Success","runId":"run-123"}'
+snouty launch --launcher advanced_test --param custom.timing_fuzzing=true
+stderr '^warning: could not check the params of advanced_test: '
+stdout 'Test run started: run_id run-123'
+
+mock-runs-server empty
+snouty launchers list
+! stdout .
+stderr '^0 launchers$'

@@ -560,8 +560,7 @@ async fn fetch_registry(
         ResponseCache::Disabled,
     )?;
     let check_and_fetch = async {
-        let version = api
-            .get_version()
+        api.get_version()
             .await
             .map_err(|err| match api_error_status(&err) {
                 Some(status) if rejects_credential(status) => {
@@ -570,18 +569,10 @@ async fn fetch_registry(
                 }
                 _ => tenant_url.unreachable(&err).unwrap_or(err),
             })?;
-        if version.predates_registry() {
-            debug!(
-                "release {} does not report its registry",
-                version.release_version
-            );
-            return Ok(None);
-        }
         match api.get_registry().await {
             Ok(registry) => Ok(Some(registry.untag())),
-            // `/api/version` already checked the credential. A proxy at the
-            // base_url can leave out the endpoint, and a tenant whose release
-            // does not parse can predate it.
+            // `/api/version` already checked the credential, so a 403 does not
+            // reject it. A proxy at the base_url can leave out the endpoint.
             Err(err)
                 if api_error_status(&err)
                     .is_some_and(|status| status == 404 || rejects_credential(status)) =>
@@ -1687,15 +1678,10 @@ mod tests {
             })
         }
 
-        /// Isolated env whose `/api/version` answers `status` and `body`, and
-        /// whose `/api/v0/registry` answers 403, as release 66 does.
+        /// Isolated env whose `/api/version` answers `status` and `body`.
         fn with_version(status: u16, body: &'static str) -> Self {
             Self::with_backend(LoginBackend {
                 version: MockAnswer { status, body },
-                registry: MockAnswer {
-                    status: 403,
-                    body: r#"{"message":"Forbidden"}"#,
-                },
                 ..LoginBackend::default()
             })
         }
@@ -2222,15 +2208,12 @@ mod tests {
         Ok(())
     }
 
-    /// A tenant before release 67 answers 403 for the registry endpoint with a
-    /// valid credential. Login accepts the credential and asks for the
+    /// A 403 for the registry endpoint, as release 66 answers, does not reject
+    /// the credential that `/api/version` accepted. Login asks for the
     /// registry, offering the saved one.
     #[tokio::test]
     async fn login_asks_for_the_registry_when_the_tenant_does_not_report_it() -> Result<()> {
-        let env = LoginEnv::with_version(
-            200,
-            r#"{"latest_api_version":"v1","release_version":"66.2"}"#,
-        );
+        let env = LoginEnv::with_registry(403, r#"{"message":"Forbidden"}"#);
         env.seed(
             ".config/snouty/settings.toml",
             "registry = \"saved.example.com/app\"\n",
@@ -2256,67 +2239,11 @@ mod tests {
         Ok(())
     }
 
-    /// A tenant whose release does not parse can predate the registry
-    /// endpoint. Its 403 there does not reject the credential that
-    /// `/api/version` accepted.
-    #[tokio::test]
-    async fn login_accepts_a_403_for_the_registry_from_a_tenant_of_unknown_release() -> Result<()> {
-        let env = LoginEnv::with_version(
-            200,
-            r#"{"latest_api_version":"v1","release_version":"main-abc123"}"#,
-        );
-        let settings = env.resolve_settings()?;
-        let prompter = Script::default()
-            .secret(FAKE_API_KEY_A)
-            .input("typed.example.com/app")
-            .build();
-
-        login_with_flags(None, &settings, &prompter).await?;
-
-        let stored = env.settings();
-        assert!(
-            stored.contains(r#"registry = "typed.example.com/app""#),
-            "{stored}"
-        );
-        assert!(env.credentials().contains(&api_key_line(FAKE_API_KEY_A)));
-        Ok(())
-    }
-
-    /// Login asks a tenant whose release does not parse for its registry.
-    #[tokio::test]
-    async fn login_saves_the_registry_of_a_tenant_of_unknown_release() -> Result<()> {
-        let env = LoginEnv::with_backend(LoginBackend {
-            version: MockAnswer {
-                status: 200,
-                body: r#"{"latest_api_version":"v1","release_version":"main-abc123"}"#,
-            },
-            registry: MockAnswer {
-                status: 200,
-                body: REGISTRY_ANTITHESIS,
-            },
-            ..LoginBackend::default()
-        });
-        let settings = env.resolve_settings()?;
-        let prompter = Script::default().secret(FAKE_API_KEY_A).build();
-
-        login_with_flags(None, &settings, &prompter).await?;
-
-        let stored = env.settings();
-        assert!(
-            stored.contains(&format!(r#"registry = "{REGISTRY_URL}""#)),
-            "{stored}"
-        );
-        Ok(())
-    }
-
     /// An empty answer at the registry prompt takes the saved registry, which
     /// login saves without its scheme and trailing `/`.
     #[tokio::test]
     async fn login_saves_the_registry_prompt_default_without_its_scheme() -> Result<()> {
-        let env = LoginEnv::with_version(
-            200,
-            r#"{"latest_api_version":"v1","release_version":"66.2"}"#,
-        );
+        let env = LoginEnv::with_registry(403, r#"{"message":"Forbidden"}"#);
         env.seed(
             ".config/snouty/settings.toml",
             "tenant = \"mytenant\"\nregistry = \"https://saved.example.com/my-org/\"\n",

@@ -51,6 +51,8 @@ Run `snouty --help` to list the commands, and `snouty <command> --help` for deta
 
 ## Requirements
 
+snouty needs Antithesis tenant release 67.0 or newer. `snouty doctor` reports your tenant's release.
+
 Commands that work with `docker-compose.yaml` files (e.g. `launch`, `validate`) require:
 
 - **Docker Compose v2** — snouty drives either the standalone `docker-compose` binary or the `docker compose` CLI plugin (bundled with Docker Desktop/Engine).

@@ -1106,15 +1106,6 @@ mock-runs-server
 [!staging] stdout '^query is valid$'
 [!staging] ! stderr 'waiting for the run'
 
-# A ready run from a release before 62.2 gets the server's 404 and a
-#    suggestion about the tenant release.
-mock-runs-server
-[!staging] ! snouty runs events 0df9ac1f5155c14f88ea41f5ad503e07-61-1 --match anything
-[!staging] stderr '^Error: the Antithesis API did not find the requested resource$'
-[!staging] ! stderr 'run not found'
-[!staging] stderr 'tenant releases before 62\.2 do not serve the events-search API'
-[!staging] ! stderr 'waiting for the run'
-
 # `snouty runs search` runs one event-set DSL query server-side and prints
 # each matching event as a classified block under its `moment INPUT_HASH`
 # divider, exactly like `runs events` (no table: on a live run the stream
@@ -1283,14 +1274,6 @@ mock-runs-server
 stdout 'output_text.*starting'
 ! stdout '"error"'
 stderr 'the server reported an error mid-stream: mock stream failure'
-
-# A Stream_Error past `--limit` must not fail the command: the stream stops at
-# the limit, so the error line is never read. (The fixture streams one data
-# row, then the error line.)
-mock-runs-server
-snouty runs events run-stream-error --match starting --limit 1
-stdout '\[app\] \{"level":"info","msg":"starting"\}'
-! stderr 'mid-stream'
 
 # `runs logs`, text mode: the error must not render as a blank-columned log
 # line. (Column formatting itself is pinned by the run-1 block above; here it

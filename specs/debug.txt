@@ -210,15 +210,11 @@ stderr -literal 'Suggestion: wait for it with `snouty runs wait session-loading 
 ! stderr 'Requesting the Antithesis multiverse debugger'
 ! stdout 'Debugging session started'
 
-# When the count fails for a run that is ready or has stopped, snouty
-#    gives the error and launches nothing. The run below is from release
-#    61.1, so it has no sub-status and is ready while in progress. Its
-#    release does not serve the count, so the count answers 404, and the
-#    error names the release floor.
+# When the count fails for a run that has stopped, snouty gives the error and
+#    launches nothing.
 mock-runs-server
 ! snouty debug --input-hash 5181922178177328213 --run-id 0df9ac1f5155c14f88ea41f5ad503e07-61-1 --vtime 404
 stderr 'the Antithesis API did not find the requested resource'
-stderr 'tenant releases before 62\.2 do not serve the events-search API'
 ! stderr 'Requesting the Antithesis multiverse debugger'
 ! stdout 'Debugging session started'
 

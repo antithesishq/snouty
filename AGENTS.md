@@ -181,6 +181,9 @@ that over brevity or reuse.
 - Make one request where one will do. Outside a diagnostic command such as
   `doctor`, never send a request only to explain or check another response:
   print a hint that names the command to run next.
+- When a subcommand or a major flag fails on a tenant release that snouty
+  supports, add it to `NEWER_FEATURES` in `src/doctor.rs`, so that `doctor`
+  warns about it.
 - Handle only response shapes you have observed or found in the spec. A fixture
   you wrote yourself is not evidence. Record the observation — endpoint, tenant,
   actual response — in the PR or a doc comment.

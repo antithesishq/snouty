@@ -282,8 +282,8 @@ isolate-home env_password
 stderr 'snouty no longer accepts a username and password'
 stderr -literal 'unset ANTITHESIS_USERNAME ANTITHESIS_PASSWORD'
 
-# A tenant that does not report its registry answers 403 for the endpoint
-# with a valid credential. Login accepts the credential, takes --registry,
+# Release 66 answers 403 for the registry endpoint with a valid credential.
+# Login accepts the credential, takes --registry,
 # and then keeps the saved registry.
 isolate-home registry_forbidden
 mock-server -release 66.0 403 '{"message":"Forbidden"}'
@@ -295,7 +295,7 @@ snouty login --tenant spec-tenant
 ! stderr 'did not accept'
 stdout 'registry `registry.example.com/acme`'
 
-# A tenant that does not serve the registry endpoint answers 404. Without a
+# A proxy that does not serve the registry endpoint answers 404. Without a
 # terminal, login keeps the tenant's saved registry, and fails without one.
 isolate-home no_endpoint
 mock-server -release 67.0 404 '{"message":"Resource not found"}'

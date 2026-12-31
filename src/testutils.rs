@@ -356,8 +356,8 @@ pub struct MockAnswer {
     pub body: &'static str,
 }
 
-/// A backend for `snouty login`. The default reports release 67.0, which
-/// serves the registry endpoint, and answers it with 404.
+/// A backend for `snouty login`. The default answers the registry endpoint
+/// with 404.
 #[derive(Clone, Copy)]
 pub struct LoginBackend {
     /// The body of `GET /auth/cli/config`, and of every request that has no
@@ -1255,13 +1255,12 @@ const MOCK_HIDDEN_SESSIONS: &[(&str, &str, Option<&str>)] = &[
     ("session-loading", "in_progress", None),
     ("run-stream-error", "in_progress", Some("Ready")),
     ("run-stream-cut", "in_progress", Some("Ready")),
-    (MOCK_OLD_RELEASE_RUN, "in_progress", None),
+    (MOCK_OLD_RELEASE_RUN, "completed", None),
 ];
 
-/// An in-progress run from a release before `MIN_SEARCH_RELEASE`, whose
-/// events search answers 404 and whose run status stream answers 409. A run
-/// from before release 64.0 has no sub-status, so it is ready.
-pub(crate) const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
+/// A completed run from a release before 65.3, whose run status stream answers
+/// 409. It is not in `MOCK_RUNS`, so its events search answers 404.
+const MOCK_OLD_RELEASE_RUN: &str = "0df9ac1f5155c14f88ea41f5ad503e07-61-1";
 
 fn mock_route_get_run(run_id: &str) -> (u16, String) {
     if let Some(&(_, status, sub_status)) =
@@ -2117,11 +2116,6 @@ fn mock_route_search_events(run_id: &str, body: &str) -> (u16, String, &'static 
     if run_id == "run-stream-error" {
         let (status, body) = mock_route_get_run_logs(run_id);
         return (status, body, ndjson);
-    }
-    // A release before `MIN_SEARCH_RELEASE` does not serve the endpoint, and
-    // answers with the live server's bare 404.
-    if run_id == MOCK_OLD_RELEASE_RUN {
-        return (404, MOCK_BARE_404_BODY.to_string(), json);
     }
     if !mock_run_known(run_id) {
         let (status, body) = mock_run_not_found(run_id);

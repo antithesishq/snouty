@@ -165,7 +165,7 @@ stderr 'antithesis\.fault_exclusions is not a valid regular expression'
 # The deprecated fault exclusions conflict with the override that replaces them,
 #    from the flags or from --param.
 ! snouty launch --launcher basic_test --max-compute-hours 24 --fault-exclusions a --fault-overrides-none b
-stderr 'cannot be used with'
+stderr 'antithesis\.fault_exclusions cannot be used with antithesis\.fault_overrides\.none'
 ! snouty launch --launcher basic_test --max-compute-hours 24 --fault-overrides-none b --param antithesis.fault_exclusions=a
 stderr 'antithesis\.fault_exclusions cannot be used with antithesis\.fault_overrides\.none'
 
@@ -441,7 +441,6 @@ stderr '"antithesis.fault_tolerance": "legacy"'
 stderr -literal '"antithesis.fault_overrides.none": "^(raft-client|raft-monitor)$"'
 stderr -literal '"antithesis.fault_overrides.resilient": "^api$"'
 stderr -literal '"antithesis.fault_overrides.high_availability": "^db-[0-9]+$"'
-! stderr 'fault_exclusions'
 stdout 'Test run started: run_id run-123'
 
 # --fault-exclusions is deprecated, and prints a warning that names

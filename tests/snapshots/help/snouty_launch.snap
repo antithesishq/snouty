@@ -49,8 +49,10 @@ minutes, and the range is 1 to 30 minutes. Requires tenant version 67 or newer.
 
 --fault-tolerance sets which faults the run injects. To give some containers
 another level, match their names with --fault-overrides-none,
---fault-overrides-resilient or --fault-overrides-high-availability. For example,
-keep faults away from the workload, and also stop the database containers:
+--fault-overrides-resilient or --fault-overrides-high-availability. Thread
+pausing and clock skips follow --fault-tolerance in every container. For
+example, set `none` for the workload, and `high_availability` for the database
+containers:
   snouty launch --launcher basic_test --config ./config \
     --fault-tolerance resilient \
     --fault-overrides-none '^workload$' \

@@ -1,4 +1,3 @@
-use futures_util::{StreamExt, stream};
 use snouty::testutils::{
     MockApiServer, OCIRegistry, available_runtimes, fake_secrets, filtered_path_without_binary,
     remove_test_images, skip_or_fail,
@@ -12,6 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use testscript_rs::testscript;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+#[path = "spec/run_index.rs"]
+mod run_index;
 
 fn err(msg: String) -> testscript_rs::Error {
     testscript_rs::Error::Generic(msg)
@@ -291,8 +293,7 @@ enum Run {
     },
 }
 
-/// Run `cmd` once. Against staging, kill it at [`COMMAND_TIMEOUT`]. A drop of
-/// the future also kills it.
+/// Run `cmd` once. Against staging, kill it at [`COMMAND_TIMEOUT`].
 ///
 /// Prints the run time of the command to stderr, and the API request lines of
 /// its debug log when it is slow.
@@ -349,17 +350,15 @@ async fn run_once(
 
     let Some(status) = status else {
         let label = format!("{label} (timed out)");
-        print_time(elapsed, &label);
-        COMMAND_TIMES.with_borrow_mut(|times| times.push((elapsed, label)));
+        record_time(elapsed, label);
         return Ok(Run::TimedOut {
             requests: request_lines(&stderr),
         });
     };
-    print_time(elapsed, label);
+    record_time(elapsed, label.to_owned());
     if elapsed >= SLOW_COMMAND {
         eprint!("{}", request_lines(&stderr));
     }
-    COMMAND_TIMES.with_borrow_mut(|times| times.push((elapsed, label.to_owned())));
     Ok(Run::Done(std::process::Output {
         status,
         stdout,
@@ -423,21 +422,42 @@ fn print_time(time: Duration, label: &str) {
     eprintln!("  [{:.1}s] {label}", time.as_secs_f64());
 }
 
+/// Print the run time of a command, and add it to [`COMMAND_TIMES`].
+fn record_time(time: Duration, label: String) {
+    print_time(time, &label);
+    COMMAND_TIMES.with_borrow_mut(|times| times.push((time, label)));
+}
+
+/// Run snouty with `args`, and run it again when it times out while a retry is
+/// left. `cache_dir` replaces the API cache of the spec.
+fn run_snouty(
+    env: &testscript_rs::TestEnvironment,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    cache_dir: Option<&std::path::Path>,
+) -> testscript_rs::Result<std::process::Output> {
+    let label = format!("snouty {}", args.join(" "));
+    block_on(async {
+        loop {
+            let mut cmd = snouty_cmd(env, args);
+            if let Some(dir) = cache_dir {
+                cmd.env("SNOUTY_API_CACHE_DIR", dir);
+            }
+            match run_once(cmd, stdin, &label).await? {
+                Run::Done(output) => return Ok(output),
+                Run::TimedOut { requests } => wait_for_retry(&label, &requests).await?,
+            }
+        }
+    })
+}
+
 fn cmd_snouty(
     env: &mut testscript_rs::TestEnvironment,
     args: &[String],
 ) -> testscript_rs::Result<()> {
     let expanded: Vec<String> = args.iter().map(|a| env.substitute_env_vars(a)).collect();
-    let label = format!("snouty {}", expanded.join(" "));
     let stdin = env.next_stdin.take();
-    let output = block_on(async {
-        loop {
-            match run_once(snouty_cmd(env, &expanded), stdin.as_deref(), &label).await? {
-                Run::Done(output) => return Ok::<_, testscript_rs::Error>(output),
-                Run::TimedOut { requests } => wait_for_retry(&label, &requests).await?,
-            }
-        }
-    })?;
+    let output = run_snouty(env, &expanded, stdin.as_deref(), None)?;
     let success = output.status.success();
     let stderr_str = String::from_utf8_lossy(&output.stderr).into_owned();
     let stdout_str = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -594,124 +614,40 @@ fn cmd_env_from_json(
     set_env_from_json(env, &value, key)
 }
 
-const MAX_PROBED_LINES: usize = 100;
-/// How many probes run at the same time.
-const PARALLEL_PROBES: usize = 8;
-
-/// A line that matches the filters of `env_from_json_find`.
-struct ProbeCandidate {
-    value: serde_json::Value,
-    /// The snouty args, with `$R_<key>` expanded to the line's value.
-    args: Vec<String>,
-}
-
-/// The candidate that `line` gives, or `None` when it does not match
-/// `filters`. Leaves `$R_<key>` set to the line's value.
-fn probe_candidate(
-    env: &mut testscript_rs::TestEnvironment,
-    line: &str,
-    key: &str,
-    filters: &[String],
-    probe: &[String],
-) -> testscript_rs::Result<Option<ProbeCandidate>> {
-    let value = parse_json_line(line)?;
-    if !json_matches(&value, filters)? {
-        return Ok(None);
-    }
-    set_env_from_json(env, &value, key)?;
-    let args = probe.iter().map(|a| env.substitute_env_vars(a)).collect();
-    Ok(Some(ProbeCandidate { value, args }))
-}
-
-enum ProbeOutcome {
-    Match,
-    /// Why the line does not count.
-    Skip(String),
-    TimedOut {
-        label: String,
-        requests: String,
-    },
-}
-
-/// Run snouty with `args`, and check its stdout against `output_filters`.
-async fn run_probe(
+/// Whether snouty, run with `args`, prints a line that matches `filters`.
+fn probe_matches(
     env: &testscript_rs::TestEnvironment,
     args: &[String],
-    output_filters: &[String],
-) -> testscript_rs::Result<ProbeOutcome> {
-    let label = format!("snouty {}", args.join(" "));
-    let mut cmd = snouty_cmd(env, args);
+    filters: &[String],
+) -> testscript_rs::Result<bool> {
+    let args: Vec<String> = args.iter().map(|a| env.substitute_env_vars(a)).collect();
     // A cache of its own keeps the probe from answering later commands.
-    cmd.env(
-        "SNOUTY_API_CACHE_DIR",
-        env.current_dir.join("probe-api-cache"),
-    );
-    let output = match run_once(cmd, None, &label).await? {
-        Run::Done(output) => output,
-        Run::TimedOut { requests } => return Ok(ProbeOutcome::TimedOut { label, requests }),
-    };
+    let cache_dir = env.current_dir.join("probe-api-cache");
+    let output = run_snouty(env, &args, None, Some(&cache_dir))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("404 Not Found") || stderr.contains("run not found") {
-            return Ok(ProbeOutcome::Skip(format!("{label}: not found")));
-        }
-        return Err(err(format!("{label} failed:\n{}", stderr.trim())));
+        return Err(err(format!(
+            "snouty {} failed:\n{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
-    let printed = String::from_utf8_lossy(&output.stdout);
-    if output_filters.is_empty() {
-        return Ok(if printed.is_empty() {
-            ProbeOutcome::Skip(format!("{label}: no output"))
-        } else {
-            ProbeOutcome::Match
-        });
-    }
-    for line in printed.lines() {
-        if json_matches(&parse_json_line(line)?, output_filters)? {
-            return Ok(ProbeOutcome::Match);
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if json_matches(&parse_json_line(line)?, filters)? {
+            return Ok(true);
         }
     }
-    Ok(ProbeOutcome::Skip(format!(
-        "{label}: no line matches '{}'",
-        output_filters.join(" ")
-    )))
-}
-
-/// The first of `candidates` whose probe passes. Adds to `skips` why each one
-/// before it does not count.
-async fn first_match<'a>(
-    env: &testscript_rs::TestEnvironment,
-    candidates: &'a [ProbeCandidate],
-    output_filters: &[String],
-    skips: &mut Vec<String>,
-) -> testscript_rs::Result<Option<&'a ProbeCandidate>> {
-    'stall: loop {
-        let mut outcomes = stream::iter(&candidates[skips.len()..])
-            .map(|candidate| run_probe(env, &candidate.args, output_filters))
-            .buffered(PARALLEL_PROBES);
-        while let Some(outcome) = outcomes.next().await {
-            match outcome? {
-                ProbeOutcome::Match => return Ok(Some(&candidates[skips.len()])),
-                ProbeOutcome::Skip(reason) => skips.push(reason),
-                ProbeOutcome::TimedOut { label, requests } => {
-                    // A stall can stop all the parallel probes, so they start
-                    // again together, for one retry.
-                    drop(outcomes);
-                    wait_for_retry(&label, &requests).await?;
-                    continue 'stall;
-                }
-            }
-        }
-        return Ok(None);
-    }
+    Ok(false)
 }
 
 fn cmd_env_from_json_find(
     env: &mut testscript_rs::TestEnvironment,
     args: &[String],
 ) -> testscript_rs::Result<()> {
-    // Usage: env_from_json_find <json_key> <filter>...
-    //            [-- <snouty args>... [-- <filter>...]]
+    // Usage: env_from_json_find [-smallest <field>] <json_key> <filter>...
+    //            [-- <snouty args>... -- <filter>...]
     // Stores <json_key> from the first NDJSON line that matches every filter.
+    // With `-smallest`, the lines count in the order of their number <field>,
+    // smallest first, and a line without it comes last.
     // A filter is one of:
     //   <field>!=<value>  <field> is a string other than <value>.
     //   <field>^=<prefix> <field> is a string that starts with <prefix>.
@@ -726,87 +662,49 @@ fn cmd_env_from_json_find(
     // fails on a line without <field>, so a misspelled field fails instead of
     // matching every line.
     //
-    // With `-- <snouty args>`, a matching line counts only when snouty, run with
-    // those args and `$R_<json_key>` set to the line's value, exits 0 and prints
-    // to stdout. With a second `-- <filter>...`, the stdout must also hold an
-    // NDJSON line that matches those filters. A line where snouty prints
-    // nothing to match or fails with a 404 is skipped, and any other failure
-    // fails the command. It tries at most MAX_PROBED_LINES matching lines and
-    // does not replace the last output. PARALLEL_PROBES probes run at the same
-    // time, but the results count in line order: the first line that passes
-    // wins, a failure on a later line does not matter, and the probes that
-    // still run are killed.
+    // With `-- <snouty args> -- <filter>...`, a matching line counts only when
+    // snouty, run with those args and `$R_<json_key>` set to the line's value,
+    // prints an NDJSON line that matches those filters. A snouty that fails
+    // fails the command. It does not replace the last output.
     let usage = || {
-        err("env_from_json_find requires <json_key> <filter>... [-- <snouty args>... [-- <filter>...]]".to_string())
+        err("env_from_json_find requires [-smallest <field>] <json_key> <filter>... [-- <snouty args>... -- <filter>...]".to_string())
     };
-    let (args, probe) = match args.iter().position(|a| a == "--") {
-        Some(i) if i + 1 < args.len() => (&args[..i], Some(&args[i + 1..])),
-        Some(_) => return Err(usage()),
-        None => (args, None),
+    let (smallest, args) = match args {
+        [flag, field, args @ ..] if flag == "-smallest" => (Some(field), args),
+        _ => (None, args),
     };
-    let (probe, output_filters) = match probe {
-        Some(probe) => match probe.iter().position(|a| a == "--") {
-            Some(i) if i > 0 && i + 1 < probe.len() => (Some(&probe[..i]), &probe[i + 1..]),
-            Some(_) => return Err(usage()),
-            None => (Some(probe), &[][..]),
-        },
-        None => (None, &[][..]),
-    };
-    let [key, filters @ ..] = args else {
+    let mut parts = args.split(|a| a == "--");
+    let Some([key, filters @ ..]) = parts.next() else {
         return Err(usage());
+    };
+    let probe = match (parts.next(), parts.next(), parts.next()) {
+        (None, ..) => None,
+        (Some(args @ [_, ..]), Some(filters @ [_, ..]), None) => Some((args, filters)),
+        _ => return Err(usage()),
     };
     if filters.is_empty() {
         return Err(usage());
     }
 
-    let stdout = last_stdout(env)?.to_owned();
-    let mut probe_skips = Vec::new();
-    if let Some(probe) = probe {
-        let mut candidates = Vec::new();
-        let mut line_error = None;
-        for line in stdout.lines() {
-            match probe_candidate(env, line, key, filters, probe) {
-                Ok(Some(candidate)) => candidates.push(candidate),
-                Ok(None) => {}
-                Err(e) => {
-                    line_error = Some(e);
-                    break;
-                }
-            }
-            if candidates.len() == MAX_PROBED_LINES {
-                break;
-            }
-        }
-        if let Some(candidate) = block_on(first_match(
-            env,
-            &candidates,
-            output_filters,
-            &mut probe_skips,
-        ))? {
-            return set_env_from_json(env, &candidate.value, key);
-        }
-        if let Some(e) = line_error {
-            return Err(e);
-        }
-    } else {
-        for line in stdout.lines() {
-            let value = parse_json_line(line)?;
-            if json_matches(&value, filters)? {
-                return set_env_from_json(env, &value, key);
-            }
-        }
+    let mut stdout = last_stdout(env)?.to_owned();
+    if let Some(field) = smallest {
+        stdout = sort_json_lines(&stdout, field)?;
     }
-    if !probe_skips.is_empty() {
-        return Err(err(format!(
-            "no output for any of {} matching JSON line(s):\n{}",
-            probe_skips.len(),
-            probe_skips.join("\n")
-        )));
+    for line in stdout.lines() {
+        let value = parse_json_line(line)?;
+        if !json_matches(&value, filters)? {
+            continue;
+        }
+        set_env_from_json(env, &value, key)?;
+        match probe {
+            Some((args, filters)) if !probe_matches(env, args, filters)? => {}
+            _ => return Ok(()),
+        }
     }
     Err(err(format!(
         "none of {} JSON line(s) matches '{}'",
         stdout.lines().count(),
-        filters.join(" ")
+        args.join(" ")
     )))
 }
 
@@ -817,14 +715,28 @@ fn json_field<'a>(value: &'a serde_json::Value, field: &str) -> Option<&'a serde
         .try_fold(value, |value, key| value.get(key))
 }
 
-/// Whether `value` matches every `env_from_json_find` filter.
+/// The NDJSON lines of `text`, sorted by their number `field`, smallest first.
+/// A line without the field comes last.
+fn sort_json_lines(text: &str, field: &str) -> testscript_rs::Result<String> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let value = parse_json_line(line)?;
+        let number = json_field(&value, field).and_then(serde_json::Value::as_f64);
+        lines.push((number.unwrap_or(f64::INFINITY), line));
+    }
+    lines.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    let lines: Vec<&str> = lines.into_iter().map(|(_, line)| line).collect();
+    Ok(lines.join("\n"))
+}
+
+/// Whether `value` matches every filter of `env_from_json_find` or `find-run`.
 fn json_matches(value: &serde_json::Value, filters: &[String]) -> testscript_rs::Result<bool> {
     for filter in filters {
         // The operator ends at the first `=`, so a value may hold any
         // operator.
         let Some((lhs, operand)) = filter.split_once('=') else {
             return Err(err(format!(
-                "env_from_json_find filter '{filter}' must be <field>!=<value>, <field>^=<prefix>, <field><=<n>, <field>>=<n> or <field>=<values>"
+                "filter '{filter}' must be <field>!=<value>, <field>^=<prefix>, <field><=<n>, <field>>=<n> or <field>=<values>"
             )));
         };
         let matches = if let Some(field) = lhs.strip_suffix('!') {
@@ -840,11 +752,9 @@ fn json_matches(value: &serde_json::Value, filters: &[String]) -> testscript_rs:
             .map(|field| (field, false))
             .or_else(|| lhs.strip_suffix('>').map(|field| (field, true)))
         {
-            let bound: f64 = operand.parse().map_err(|_| {
-                err(format!(
-                    "env_from_json_find filter '{filter}' needs a number"
-                ))
-            })?;
+            let bound: f64 = operand
+                .parse()
+                .map_err(|_| err(format!("filter '{filter}' needs a number")))?;
             let actual = json_field(value, field).and_then(serde_json::Value::as_f64);
             actual.is_some_and(|actual| {
                 if greater {
@@ -1260,6 +1170,7 @@ fn execute_spec_file(file: &str, staging: bool) -> testscript_rs::Result<()> {
         .command("mock-proxy", cmd_mock_proxy)
         .command("env_from_json", cmd_env_from_json)
         .command("env_from_json_find", cmd_env_from_json_find)
+        .command("find-run", run_index::cmd_find_run)
         .command("file", cmd_file)
         .command("set-env", cmd_set_env)
         .command("substitute", cmd_substitute)

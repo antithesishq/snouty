@@ -107,17 +107,27 @@ fixture.
   it.
 - `env_from_json <line> <key>`: store a key of one NDJSON stdout line as
   `$R_<key>`.
-- `env_from_json_find <key> <filter>... [-- <snouty args>]`: store a key of
-  the first NDJSON line that matches each filter, as `$R_<key>`. A filter is
-  `<field>=<a>|<b>` (one of the values), `<field>^=<prefix>` (starts with the
-  prefix) or `<field>!=<value>`. A `=` or `^=` filter skips a line without
-  the field, and `!=` fails on such a line. With
-  `-- <snouty args>`, a matching line counts only when snouty, run with those
-  args and `$R_<key>` set to that line's value, succeeds and prints to stdout.
-  It skips a line where snouty prints nothing or fails with a 404, fails on
-  any other error, and tries at most 100 matching lines. It probes 8 lines at
-  a time, but the first line in order that passes wins, and it stops the
-  probes of later lines.
+- `find-run <fact> [-prefer <n>] [<filter>...]`: store the ID of the newest
+  completed run that has the fact as `$R_run_id`. With `-prefer`, it takes the
+  newest run whose value is at most `n`, or the run with the smallest value
+  when there is none: `-prefer` alone never makes it fail. The filters are
+  those of `env_from_json_find`, on a line of `snouty --json runs list`. The
+  facts:
+  - `build-logs`: the run has build logs.
+  - `usage`: the run has a usage entry.
+  - `instances`: how many module instances the run has. It counts at most
+    1000 for each module, so it does not tell larger runs apart.
+  - `module-locations`: how many locations the smallest module with two files
+    or more has.
+- `env_from_json_find [-smallest <field>] <key> <filter>... [-- <snouty args> -- <filter>...]`:
+  store a key of the first NDJSON line that matches each filter, as
+  `$R_<key>`. With `-smallest`, the lines count in the order of a number
+  field. A filter is `<field>=<a>|<b>` (one of the values),
+  `<field>^=<prefix>` (starts with the prefix), `<field>!=<value>`,
+  `<field><=<n>` or `<field>>=<n>`. `!=` fails on a line without the field,
+  and the others skip it. With `-- <snouty args> -- <filter>...`, a line
+  counts only when snouty, run with those args and `$R_<key>` set to that
+  line's value, prints a line that matches the second filters.
 - `file <path> <pattern>`: match a file's contents against a regex. The
   pattern does not get the `(?m)` flag. After `isolate-home`, `~` in the path
   is that `$HOME`.
@@ -169,6 +179,12 @@ because GitHub does not pass secrets there. These rules follow:
   picked, such as its launcher or its report link. When you move an
   assertion behind `[!staging]`, keep an unprefixed shape assertion for the
   same endpoint: staging is the only check for server drift.
+- Find a run with `find-run`. All the spec files share its index of the 100
+  newest completed runs, which reads a fact of a run only when a spec needs it,
+  8 runs at a time. The index only chooses the run: the spec's own commands
+  still read the server. To choose by something new, add a `Fact` in
+  `tests/spec/run_index.rs`. When `find-run` stalls, it runs again as a
+  command does, but it does not list its API requests.
 - Among the tenant's 100 newest completed runs, one from a test launcher must
   have build logs. `runs.txt` captures that run's id and
   every later command uses it.

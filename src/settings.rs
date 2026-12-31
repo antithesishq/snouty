@@ -99,7 +99,9 @@ pub fn cache_dir() -> Option<PathBuf> {
 ///
 /// Every command shares the same resolved instance (threaded by reference), so a
 /// value resolves identically no matter which code path reads it.
-#[cfg_attr(test, derive(Default))]
+///
+/// The default has nothing set. Only tests use it.
+#[derive(Default)]
 pub struct Settings {
     tenant: Option<Tagged<Tenant, SettingSource>>,
     registry: Option<Tagged<Registry, SettingSource>>,

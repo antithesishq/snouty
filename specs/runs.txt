@@ -206,16 +206,13 @@ stderr '.*'
 #    endpoints (properties, build-logs, events) only return data once a run
 #    has reached a terminal state, so list with --status completed first.
 #
-#    A multiverse-debugging session completes with launcher `debugging` and
-#    has no build logs, so skip it. Staging has more launchers without build
-#    logs, such as `debug_experiment_runner`, so staging picks only a run from
-#    a test launcher. A test-launcher run can still lack build logs, so the
-#    pick also requires `runs build-logs` to succeed.
+#    Not every completed run has build logs, so take a run from a test
+#    launcher (`nightly` in the mock) that has them.
 mock-runs-server
-snouty --json runs list --status completed --limit 100
-[!staging] stdout '"run_id":"run-.*'
-[!staging] env_from_json_find run_id launcher!=debugging -- --json runs build-logs $R_run_id
-[staging] env_from_json_find run_id 'launcher=basic_test|basic_k8s_test|advanced_test|advanced_k8s_test' -- --json runs build-logs $R_run_id
+snouty --json runs list --status completed
+stdout '"run_id":"'
+stdout '"status":"completed"'
+find-run build-logs 'launcher=basic_test|basic_k8s_test|advanced_test|advanced_k8s_test|nightly'
 
 # `snouty runs show` displays run details in key-value format. Max Compute
 # Hours (from antithesis.max_compute_hours) and Setup Timeout (from
@@ -786,28 +783,6 @@ mock-runs-server
 snouty --json runs build-logs run-empty
 ! stderr 'No build logs for this run\.'
 
-# The spec harness's build-logs probe skips a run that is not found or has no
-# build logs, and stops after 100 matching lines.
-mock-runs-server
-exec cat probe-runs.ndjson
-env_from_json_find id kind=test -- --json runs build-logs $R_id
-snouty --json runs show $R_id
-stdout '"run_id": "run-1"'
-exec awk 'BEGIN { for (i = 0; i < 99; i++) print "{\"id\":\"run-empty\",\"kind\":\"test\"}"; print "{\"id\":\"run-1\",\"kind\":\"test\"}" }'
-env_from_json_find id kind=test -- --json runs build-logs $R_id
-exec awk 'BEGIN { for (i = 0; i < 100; i++) print "{\"id\":\"run-empty\",\"kind\":\"test\"}"; print "{\"id\":\"run-1\",\"kind\":\"test\"}" }'
-! env_from_json_find id kind=test -- --json runs build-logs $R_id
-
-# Any other failure fails the probe at once instead of skipping the run.
-exec cat probe-runs-error.ndjson
-! env_from_json_find id kind=test -- --json runs build-logs $R_id
-
-# The first line that passes wins, also when the probe of a later line fails.
-exec cat probe-runs-late-error.ndjson
-env_from_json_find id kind=test -- --json runs build-logs $R_id
-exec printenv R_id
-stdout '^run-1$'
-
 # The harness's `^=` and `=` filters skip a line without the field, `!=`
 # requires the field on every line, and a value may hold an operator.
 exec cat find-filters.ndjson
@@ -844,6 +819,21 @@ exec cat find-filters.ndjson
 ! env_from_json_find id size<=5
 exec cat find-filters.ndjson
 ! env_from_json_find id size<=many
+
+# `-smallest` takes the matching line with the smallest number.
+exec cat find-filters.ndjson
+env_from_json_find -smallest size id size>=1
+exec printenv R_id
+stdout '^run-3$'
+
+# `find-run` takes a run also when none is as small as `-prefer` asks. An
+# unknown fact, or no run that matches, fails.
+mock-runs-server
+find-run instances -prefer 1
+snouty --json runs show $R_run_id
+stdout '"run_id": "run-1"'
+! find-run no-such-fact
+! find-run instances launcher=no-such-launcher
 
 # Filters after a second `--` must match a line of the probe's output.
 mock-runs-server
@@ -1329,17 +1319,8 @@ stdout 'output_text.*starting'
 stderr 'the server reported an error mid-stream: mock stream failure'
 
 -- probe-runs.ndjson --
-{"id":"no-such-run","kind":"test"}
-{"id":"run-empty","kind":"test"}
 {"id":"run-1","kind":"other"}
 {"id":"run-1","kind":"test"}
--- probe-runs-error.ndjson --
-{"id":"run-stream-error","kind":"test"}
-{"id":"run-1","kind":"test"}
--- probe-runs-late-error.ndjson --
-{"id":"run-empty","kind":"test"}
-{"id":"run-1","kind":"test"}
-{"id":"run-stream-error","kind":"test"}
 -- find-filters.ndjson --
 {"id":"run-1","size":900}
 {"id":"run-2","description":"nightly 2026-11-16","size":"12","owner":{"name":"ana"}}

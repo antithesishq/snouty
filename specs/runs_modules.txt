@@ -5,10 +5,9 @@
 # (`.../modules/{module_id}/instances`).
 
 # A run with instrumented modules lists them, then the count and the run
-# status on stderr.
+# status on stderr. `--detail` reads each instance, so prefer a run with few.
 mock-runs-server
-snouty --json runs list --status completed --limit 100
-env_from_json_find run_id launcher!=debugging -- runs modules $R_run_id
+find-run instances -prefer 100 launcher!=debugging
 snouty runs modules $R_run_id
 stdout '^MODULE +NAME +LANG +LOCATIONS +SYMBOLS$'
 stderr '^\d+ modules? · run completed$'

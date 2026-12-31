@@ -47,6 +47,17 @@ Use it to fail fast, and to debug a setup that takes too long. The default is 5
 minutes, and the range is 1 to 30 minutes. Requires tenant version 67 or newer.
   snouty launch --launcher basic_test --config ./config --setup-timeout 10m
 
+--fault-tolerance sets which faults the run injects. To give some containers
+another level, match their names with --fault-overrides-none,
+--fault-overrides-resilient or --fault-overrides-high-availability. Thread
+pausing and clock skips follow --fault-tolerance in every container. For
+example, set `none` for the workload, and `high_availability` for the database
+containers:
+  snouty launch --launcher basic_test --config ./config \
+    --fault-tolerance resilient \
+    --fault-overrides-none '^workload$' \
+    --fault-overrides-high-availability '^db-[0-9]+$'
+
 Use --param to pass other params:
   snouty launch --launcher basic_test --config ./config \
     --param my.custom.property=value
@@ -167,7 +178,7 @@ Options:
           Which faults to inject, by how much disruption the system must
           survive. `none`: no faults. `resilient`: degraded network links,
           thread pauses, container pauses of up to 10 seconds, CPU throttling
-          and clock jitter. `high_availability`: everything in `resilient`, plus
+          and clock skips. `high_availability`: everything in `resilient`, plus
           network partitions and killed or stopped containers or pods. `legacy`:
           all network faults and thread pausing, for a custom notebook only. To
           send a level that is not listed, use
@@ -175,11 +186,29 @@ Options:
           
           [possible values: none, resilient, high_availability, legacy]
 
-      --fault-exclusions <FAULT_EXCLUSIONS>
-          Regular expression for the containers (or pods, on Kubernetes) that
-          faults must not touch, matched against the container name. Thread
-          pausing is machine-wide, so it still applies. Rust regex syntax: no
-          lookaround or backreferences. Max 1024 characters
+      --fault-overrides-none <REGEX>
+          Inject no faults into the containers (or pods, on Kubernetes) whose
+          names match this regular expression. Matching is unanchored (use
+          `^name$` to match one container exactly). A container that matches the
+          patterns of several levels gets only the faults that those levels
+          share. Thread pausing and clock skips follow --fault-tolerance in
+          every container. Rust regex syntax: no lookaround or backreferences.
+          Max 1024 characters for all fault overrides together. Requires tenant
+          version 68 or newer
+
+      --fault-overrides-resilient <REGEX>
+          Inject the `resilient` faults into the containers (or pods) whose
+          names match this regular expression, in place of the level that
+          --fault-tolerance sets. Thread pausing and clock skips still follow
+          --fault-tolerance. The pattern has the same syntax and maximum length
+          as --fault-overrides-none
+
+      --fault-overrides-high-availability <REGEX>
+          Inject the `high_availability` faults into the containers (or pods)
+          whose names match this regular expression, in place of the level that
+          --fault-tolerance sets. Thread pausing and clock skips still follow
+          --fault-tolerance. The pattern has the same syntax and maximum length
+          as --fault-overrides-none
 
       --no-vcs
           Do not record the commit, branch, repository and pull request in run

@@ -25,6 +25,14 @@ The minimum budget is a quarter of the tier's cores: 12 compute hours on standar
 {{ t("--setup-timeout")? }} sets how long setup can take before the run fails immediately. Use it to fail fast, and to debug a setup that takes too long. The default is 5 minutes, and the range is 1 to 30 minutes. Requires tenant version 67 or newer.
   {{ t("snouty launch --launcher basic_test --config ./config --setup-timeout 10m")? }}
 
+{{ t("--fault-tolerance")? }} sets which faults the run injects. To give some containers another level, match their names with {{ t("--fault-overrides-none")? }}, {{ t("--fault-overrides-resilient")? }} or {{ t("--fault-overrides-high-availability")? }}. Thread pausing and clock skips follow {{ t("--fault-tolerance")? }} in every container. For example, set `none` for the workload, and `high_availability` for the database containers:
+  {% filter cmd %}
+  snouty launch --launcher basic_test --config ./config \
+    --fault-tolerance resilient \
+    --fault-overrides-none '^workload$' \
+    --fault-overrides-high-availability '^db-[0-9]+$'
+  {% endfilter %}
+
 Use {{ t("--param")? }} to pass other params:
   snouty launch --launcher basic_test --config ./config \
     --param my.custom.property=value

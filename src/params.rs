@@ -16,6 +16,8 @@ pub const MAX_SETUP_TIMEOUT_MINUTES: u64 = 30;
 /// The shortest fuzzing campaign that the launcher accepts. The budget pays
 /// for fuzzing time.
 const MIN_FUZZING_MINUTES: u64 = 15;
+/// The longest that all fault override patterns can be together.
+const MAX_FAULT_OVERRIDES_CHARS: usize = 1024;
 
 impl PerformanceTier {
     /// The cores that a run on this tier uses, which sets how fast it spends
@@ -49,7 +51,15 @@ pub const ANT_FILTER_LOGS_MATCHING: &str = "antithesis.filter_logs_matching";
 pub const ANT_FILTER_SOURCE_MATCHING: &str = "antithesis.filter_source_matching";
 pub const ANT_PERFORMANCE_TIER: &str = "antithesis.performance_tier";
 pub const ANT_FAULT_TOLERANCE: &str = "antithesis.fault_tolerance";
+/// Deprecated by the API: `antithesis.fault_overrides.none` takes the same value.
 pub const ANT_FAULT_EXCLUSIONS: &str = "antithesis.fault_exclusions";
+/// Prefix of the params that give matching containers another fault tolerance
+/// level, one param for each level.
+const FAULT_OVERRIDES_PREFIX: &str = "antithesis.fault_overrides.";
+pub const ANT_FAULT_OVERRIDES_NONE: &str = "antithesis.fault_overrides.none";
+pub const ANT_FAULT_OVERRIDES_RESILIENT: &str = "antithesis.fault_overrides.resilient";
+pub const ANT_FAULT_OVERRIDES_HIGH_AVAILABILITY: &str =
+    "antithesis.fault_overrides.high_availability";
 /// The kind of tool that launched a run. The server shows it as the creator's
 /// type. Observed on `GET /api/v0/runs/{run_id}` (tenant version 64): a run
 /// launched with `run.caller_type=snouty` reports `creator.type` `snouty`.
@@ -135,10 +145,51 @@ impl Params {
                 validate_filter_pattern(key, value, suppressed)?;
             }
         }
-        if let Some(value) = self.inner.get(ANT_FAULT_EXCLUSIONS).and_then(Value::as_str) {
-            validate_fault_exclusions(value)?;
-        }
+        self.validate_fault_overrides()?;
         self.validate_run_sizing()
+    }
+
+    /// Check the container patterns of the fault overrides, and of the
+    /// deprecated fault exclusions.
+    ///
+    /// Observed on `POST /api/v1/launch/basic_test` (tenant version 70): the
+    /// server answers 202 to an invalid pattern, to patterns over 1024
+    /// characters in total, fault exclusions included, and to fault exclusions
+    /// together with `antithesis.fault_overrides.none`. The run then ends as
+    /// `incomplete`, with no reason.
+    ///
+    /// The OpenAPI spec gives the patterns the `regex` crate's syntax, but the
+    /// server can run another version of the crate, so this is a pre-check only.
+    fn validate_fault_overrides(&self) -> Result<()> {
+        if self.contains_key(ANT_FAULT_EXCLUSIONS) && self.contains_key(ANT_FAULT_OVERRIDES_NONE) {
+            return Err(user_error(format!(
+                "{ANT_FAULT_EXCLUSIONS} cannot be used with {ANT_FAULT_OVERRIDES_NONE}"
+            ))
+            .suggestion("use only --fault-overrides-none"));
+        }
+        let mut total_chars = 0;
+        for (key, value) in &self.inner {
+            if key != ANT_FAULT_EXCLUSIONS && !key.starts_with(FAULT_OVERRIDES_PREFIX) {
+                continue;
+            }
+            let Some(value) = value.as_str() else {
+                continue;
+            };
+            // A blank pattern is most likely an unset shell variable.
+            if value.trim().is_empty() {
+                return Err(user_error(format!("{key} is empty"))
+                    .suggestion("provide a pattern or drop the flag"));
+            }
+            compile_pattern(key, value)?;
+            total_chars += value.chars().count();
+        }
+        if total_chars > MAX_FAULT_OVERRIDES_CHARS {
+            return Err(user_error(format!(
+                "the fault override patterns are too long: {total_chars} characters in total \
+                 (max {MAX_FAULT_OVERRIDES_CHARS})"
+            )));
+        }
+        Ok(())
     }
 
     /// Check the run sizing that the launcher would refuse after snouty has
@@ -313,19 +364,6 @@ fn validate_filter_pattern(key: &str, value: &str, suppressed: &str) -> Result<(
             "{key} matches the empty string, which would suppress {suppressed}"
         )));
     }
-    Ok(())
-}
-
-/// The OpenAPI spec gives the pattern the `regex` crate's syntax, but the
-/// server can run another version of the crate, so this is a pre-check only.
-fn validate_fault_exclusions(value: &str) -> Result<()> {
-    // A blank pattern is most likely an unset shell variable, and it would
-    // exclude every container from faults.
-    if value.trim().is_empty() {
-        return Err(user_error(format!("{ANT_FAULT_EXCLUSIONS} is empty"))
-            .suggestion("provide a pattern or drop the flag"));
-    }
-    compile_pattern(ANT_FAULT_EXCLUSIONS, value)?;
     Ok(())
 }
 
@@ -815,13 +853,19 @@ mod tests {
     }
 
     #[test]
-    fn validate_test_params_limits_fault_exclusions_to_1024_chars() {
+    fn validate_test_params_limits_fault_overrides_to_1024_chars_in_total() {
         let params = |len| {
-            Params::from_key_value_pairs([format!("{ANT_FAULT_EXCLUSIONS}={}", "é".repeat(len))])
-                .unwrap()
+            let mut params = Params::new();
+            params.insert(ANT_FAULT_EXCLUSIONS, "é".repeat(1000));
+            params.insert(ANT_FAULT_OVERRIDES_RESILIENT, "é".repeat(len));
+            params
         };
-        assert!(params(1024).validate_test_params().is_ok());
-        assert!(params(1025).validate_test_params().is_err());
+        assert!(params(24).validate_test_params().is_ok());
+        let err = params(25).validate_test_params().unwrap_err();
+        assert!(
+            err.to_string().contains("1025 characters in total"),
+            "unexpected error: {err}"
+        );
     }
 
     /// For *any* input — however far from a regex — validation returns
@@ -830,7 +874,9 @@ mod tests {
     fn filter_validation_never_panics(tc: hegel::TestCase) {
         let pattern = tc.draw(generators::text());
         let _ = validate_filter(&pattern);
-        let _ = validate_fault_exclusions(&pattern);
+        let mut params = Params::new();
+        params.insert(ANT_FAULT_OVERRIDES_NONE, pattern);
+        let _ = params.validate_test_params();
     }
 
     #[test]

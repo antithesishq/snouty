@@ -150,14 +150,24 @@ stderr 'possible values: standard, fast, turbo'
 stderr 'invalid value .high-availability. for .--fault-tolerance'
 stderr 'possible values: none, resilient, high_availability, legacy'
 
-# `antithesis.fault_exclusions` must be a non-empty, valid Rust regex, from
-#    the flag or from --param.
-! snouty launch --launcher basic_test --max-compute-hours 24 --fault-exclusions '(?=raft)'
-stderr 'antithesis\.fault_exclusions is not a valid regular expression.*'
-! snouty launch --launcher basic_test --max-compute-hours 24 --param antithesis.fault_exclusions='('
-stderr 'antithesis\.fault_exclusions is not a valid regular expression.*'
-! snouty launch --launcher basic_test --max-compute-hours 24 --fault-exclusions ''
-stderr 'antithesis\.fault_exclusions is empty'
+# Each `antithesis.fault_overrides.<level>` must be a non-empty, valid Rust
+#    regex, from the flag or from --param, and so must the deprecated
+#    `antithesis.fault_exclusions`.
+! snouty launch --launcher basic_test --max-compute-hours 24 --fault-overrides-none '(?=raft)'
+stderr 'antithesis\.fault_overrides\.none is not a valid regular expression'
+! snouty launch --launcher basic_test --max-compute-hours 24 --param antithesis.fault_overrides.resilient='('
+stderr 'antithesis\.fault_overrides\.resilient is not a valid regular expression'
+! snouty launch --launcher basic_test --max-compute-hours 24 --fault-overrides-high-availability ''
+stderr 'antithesis\.fault_overrides\.high_availability is empty'
+! snouty launch --launcher basic_test --max-compute-hours 24 --fault-exclusions '('
+stderr 'antithesis\.fault_exclusions is not a valid regular expression'
+
+# The deprecated fault exclusions conflict with the override that replaces them,
+#    from the flags or from --param.
+! snouty launch --launcher basic_test --max-compute-hours 24 --fault-exclusions a --fault-overrides-none b
+stderr 'antithesis\.fault_exclusions cannot be used with antithesis\.fault_overrides\.none'
+! snouty launch --launcher basic_test --max-compute-hours 24 --fault-overrides-none b --param antithesis.fault_exclusions=a
+stderr 'antithesis\.fault_exclusions cannot be used with antithesis\.fault_overrides\.none'
 
 # `launch` does not accept --stdin.
 ! snouty launch --launcher basic_test --stdin --max-compute-hours 24
@@ -423,12 +433,22 @@ snouty launch --launcher basic_test --config-image config:latest --max-compute-h
 stderr '"antithesis.performance_tier": "ultra"'
 stdout 'Test run started: run_id run-123'
 
-# --fault-tolerance sends `antithesis.fault_tolerance`, and
-#    --fault-exclusions sends `antithesis.fault_exclusions`.
+# --fault-tolerance sends `antithesis.fault_tolerance`, and each
+#    --fault-overrides-<level> sends `antithesis.fault_overrides.<level>`.
 mock-server 200 '{"message":"Success","runId":"run-123"}'
-snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 24 --fault-tolerance high_availability --fault-exclusions '^(raft-client|raft-monitor)$'
-stderr '"antithesis.fault_tolerance": "high_availability"'
-stderr '"antithesis.fault_exclusions": "\^\(raft-client\|raft-monitor\)\$"'
+snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 24 --fault-tolerance legacy --fault-overrides-none '^(raft-client|raft-monitor)$' --fault-overrides-resilient '^api$' --fault-overrides-high-availability '^db-[0-9]+$'
+stderr '"antithesis.fault_tolerance": "legacy"'
+stderr -literal '"antithesis.fault_overrides.none": "^(raft-client|raft-monitor)$"'
+stderr -literal '"antithesis.fault_overrides.resilient": "^api$"'
+stderr -literal '"antithesis.fault_overrides.high_availability": "^db-[0-9]+$"'
+stdout 'Test run started: run_id run-123'
+
+# --fault-exclusions is deprecated, and prints a warning that names
+#    --fault-overrides-none. It still sends `antithesis.fault_exclusions`.
+mock-server 200 '{"message":"Success","runId":"run-123"}'
+snouty launch --launcher basic_test --config-image config:latest --max-compute-hours 24 --fault-exclusions '^client$'
+stderr '^warning: --fault-exclusions is deprecated, use --fault-overrides-none instead$'
+stderr -literal '"antithesis.fault_exclusions": "^client$"'
 stdout 'Test run started: run_id run-123'
 
 # The raw --param form sends any fault tolerance level.

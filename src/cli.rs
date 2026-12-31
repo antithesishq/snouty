@@ -774,7 +774,7 @@ pub struct LaunchArgs {
 
     /// Which faults to inject, by how much disruption the system must survive.
     /// `none`: no faults. `resilient`: degraded network links, thread pauses,
-    /// container pauses of up to 10 seconds, CPU throttling and clock jitter.
+    /// container pauses of up to 10 seconds, CPU throttling and clock skips.
     /// `high_availability`: everything in `resilient`, plus network
     /// partitions and killed or stopped containers or pods. `legacy`: all
     /// network faults and thread pausing, for a custom notebook only. To send
@@ -783,11 +783,34 @@ pub struct LaunchArgs {
     #[arg(long, value_enum)]
     pub fault_tolerance: Option<FaultTolerance>,
 
-    /// Regular expression for the containers (or pods, on Kubernetes) that
-    /// faults must not touch, matched against the container name. Thread
-    /// pausing is machine-wide, so it still applies. Rust regex syntax: no
-    /// lookaround or backreferences. Max 1024 characters.
-    #[arg(long)]
+    /// Inject no faults into the containers (or pods, on Kubernetes) whose
+    /// names match this regular expression. Matching is unanchored (use
+    /// `^name$` to match one container exactly). A container that matches the
+    /// patterns of several levels gets only the faults that those levels
+    /// share. Thread pausing and clock skips follow --fault-tolerance in every
+    /// container. Rust regex syntax: no lookaround or backreferences. Max 1024 characters
+    /// for all fault overrides together. Requires tenant version 68 or newer.
+    #[arg(long, value_name = "REGEX")]
+    pub fault_overrides_none: Option<String>,
+
+    /// Inject the `resilient` faults into the containers (or pods) whose
+    /// names match this regular expression, in place of the level that
+    /// --fault-tolerance sets. Thread pausing and clock skips still follow
+    /// --fault-tolerance. The pattern has the same syntax and maximum length
+    /// as --fault-overrides-none.
+    #[arg(long, value_name = "REGEX")]
+    pub fault_overrides_resilient: Option<String>,
+
+    /// Inject the `high_availability` faults into the containers (or pods)
+    /// whose names match this regular expression, in place of the level that
+    /// --fault-tolerance sets. Thread pausing and clock skips still follow
+    /// --fault-tolerance. The pattern has the same syntax and maximum length
+    /// as --fault-overrides-none.
+    #[arg(long, value_name = "REGEX")]
+    pub fault_overrides_high_availability: Option<String>,
+
+    /// Deprecated: use --fault-overrides-none, which takes the same value.
+    #[arg(long, hide = true)]
     pub fault_exclusions: Option<String>,
 
     /// Do not record the commit, branch, repository and pull request in run

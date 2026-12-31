@@ -90,8 +90,19 @@
         },
         "antithesis.fault_exclusions": {
           "type": "string",
-          "maxLength": 1024,
-          "description": "Rust regex matching the containers (or pods) that faults must not touch, matched against the container name. Max 1024 characters."
+          "description": "Deprecated: use antithesis.fault_overrides.none, which takes the same value."
+        },
+        "antithesis.fault_overrides.none": {
+          "type": "string",
+          "description": "Rust regex matching the containers (or pods) that get no faults, matched against the container name. All fault override patterns together have a maximum of 1024 characters. Requires tenant version 68 or newer."
+        },
+        "antithesis.fault_overrides.resilient": {
+          "type": "string",
+          "description": "Rust regex matching the containers (or pods) that get the resilient faults, matched against the container name. All fault override patterns together have a maximum of 1024 characters. Requires tenant version 68 or newer."
+        },
+        "antithesis.fault_overrides.high_availability": {
+          "type": "string",
+          "description": "Rust regex matching the containers (or pods) that get the high_availability faults, matched against the container name. All fault override patterns together have a maximum of 1024 characters. Requires tenant version 68 or newer."
         }
       }
     },

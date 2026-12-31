@@ -14,9 +14,10 @@ use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
 use crate::api::{SEARCH_MAX_LIMIT, SearchLimit};
-use crate::cli::{KVPair, tree};
+use crate::cli::tree;
 use crate::features::{self, Feature};
 use crate::help::HelpPage;
+use crate::params::KVPair;
 use crate::time::{BareUnit, HumanDuration};
 use crate::vtime::VTime;
 

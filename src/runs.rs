@@ -472,7 +472,7 @@ fn open_run_page(base_url: &str, run_id: &str, json: bool) -> Result<()> {
 /// `runs wait`: poll the run until it reaches a terminal state, then report
 /// the final status. `timeout` bounds the whole wait — including any in-flight
 /// request, since the HTTP client has no read timeout (see `CONNECT_TIMEOUT`
-/// in api.rs) — so a hung request cannot outlive it.
+/// in `http_client.rs`) — so a hung request cannot outlive it.
 async fn cmd_runs_wait(
     run_id: &str,
     poll_interval: Duration,

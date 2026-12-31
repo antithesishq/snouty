@@ -13,7 +13,11 @@ use serde::Deserialize;
 use super::{
     AuthenticationInfo, CredentialSource, SourcedCredential, claims::try_get_expiry_from_jwt,
 };
-use crate::{env, tag::Tag};
+use crate::{
+    env,
+    http_client::{client_builder, error_body_message, read_error_body},
+    tag::Tag,
+};
 
 /// The next step when the tenant rejects a GitHub Actions OIDC token. The
 /// job already holds `id-token: write`, because it got the token.
@@ -142,9 +146,7 @@ async fn fetch_github_actions_oidc_credentials(
         value: String,
     }
 
-    let client = crate::api::client_builder()
-        .timeout(OIDC_REQUEST_TIMEOUT)
-        .build()?;
+    let client = client_builder().timeout(OIDC_REQUEST_TIMEOUT).build()?;
     let response = client
         .get(actions_id_url)
         .query(&[("audience", "antithesis")])
@@ -154,7 +156,7 @@ async fn fetch_github_actions_oidc_credentials(
         .map_err(|err| request_failed(&err))?;
     let status = response.status();
     if !status.is_success() {
-        let message = crate::api::error_body_message(&crate::api::read_error_body(response).await);
+        let message = error_body_message(&read_error_body(response).await);
         let answer = if message.is_empty() {
             message
         } else {

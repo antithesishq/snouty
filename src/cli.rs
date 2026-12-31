@@ -17,7 +17,7 @@ use crate::api::{
 
 use crate::docker_credential::HELPER_NAME;
 use crate::help::{self, Attach};
-use crate::params::MAX_SETUP_TIMEOUT_MINUTES;
+use crate::params::{KVPair, MAX_SETUP_TIMEOUT_MINUTES};
 use crate::render::{self, CodeSpans};
 use crate::runs::usage::Rollup;
 use crate::settings::UpdateChannel;
@@ -57,46 +57,6 @@ impl ValueEnum for RunStatus {
             RunStatus::Other(_) => return None,
         };
         Some(clap::builder::PossibleValue::new(name))
-    }
-}
-
-#[derive(Debug)]
-pub enum ParseKVPairError {
-    MissingEquals,
-    EmptyKey,
-}
-
-impl std::fmt::Display for ParseKVPairError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            ParseKVPairError::MissingEquals => "expected key=value",
-            ParseKVPairError::EmptyKey => "the key is empty",
-        })
-    }
-}
-
-impl std::error::Error for ParseKVPairError {}
-
-/// A `key=value` argument, such as `--param`. The value may contain `=`:
-/// only the first `=` splits.
-#[derive(Debug, Clone)]
-pub struct KVPair {
-    pub key: String,
-    pub value: String,
-}
-
-impl std::str::FromStr for KVPair {
-    type Err = ParseKVPairError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (key, value) = s.split_once('=').ok_or(ParseKVPairError::MissingEquals)?;
-        if key.is_empty() {
-            return Err(ParseKVPairError::EmptyKey);
-        }
-        Ok(Self {
-            key: key.to_owned(),
-            value: value.to_owned(),
-        })
     }
 }
 

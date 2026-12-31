@@ -24,10 +24,7 @@ use tokio::sync::mpsc;
 use url::Url;
 
 use crate::{
-    api::{
-        AntithesisApi, CONNECT_TIMEOUT, HttpClient, RegistryResponse, ResponseCache,
-        normalize_base_url,
-    },
+    api::{AntithesisApi, HttpClient, RegistryResponse, ResponseCache, normalize_base_url},
     auth::{
         AuthenticationInfo, CredentialSource, CredentialStore, PersistableCredentials,
         UnsupportedPassword, in_github_actions, is_blank_api_key, no_credentials_suggestion,
@@ -35,6 +32,7 @@ use crate::{
     },
     env,
     error::{api_error_status, rejects_credential, user_error},
+    http_client::CONNECT_TIMEOUT,
     registry::Registry,
     render::{OutputOptions, sanitize},
     settings::{Settings, Tenant, tenant_base_url, update_settings_in_global_file},

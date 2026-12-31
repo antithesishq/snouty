@@ -30,9 +30,7 @@ pub(crate) use oidc::{OIDC_REJECTED_NEXT_STEP, OidcFetchError};
 use oidc::{OIDC_TOKEN_VAR_NAME, OIDC_URL_VAR_NAME};
 pub(crate) use password::{PASSWORD_VAR_NAME, USERNAME_VAR_NAME, UnsupportedPassword};
 pub use store::initialize_credential_store;
-pub(crate) use store::{
-    CredentialStore, KEYCHAIN_ENTRY_NAME, PersistableCredentials, credentials_file_path, persist,
-};
+pub(crate) use store::{CredentialStore, KEYCHAIN_ENTRY_NAME, PersistableCredentials, persist};
 
 /// Every environment variable that ambient credential resolution reads. A test
 /// harness that isolates itself from the developer's shell must clear all of

@@ -210,9 +210,6 @@ Options:
           --fault-tolerance. The pattern has the same syntax and maximum length
           as --fault-overrides-none
 
-      --fault-exclusions <FAULT_EXCLUSIONS>
-          Deprecated: use --fault-overrides-none, which takes the same value
-
       --no-vcs
           Do not record the commit, branch, repository and pull request in run
           metadata

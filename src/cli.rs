@@ -810,7 +810,7 @@ pub struct LaunchArgs {
     pub fault_overrides_high_availability: Option<String>,
 
     /// Deprecated: use --fault-overrides-none, which takes the same value.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub fault_exclusions: Option<String>,
 
     /// Do not record the commit, branch, repository and pull request in run

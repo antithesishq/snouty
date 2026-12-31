@@ -15,7 +15,8 @@ ANTITHESIS_API_KEY, or a GitHub Actions OIDC token.
 
 doctor also contacts the Antithesis API. It confirms that your credential works,
 reports the API and tenant versions, and checks that the tenant release is 67.0
-or newer, which snouty needs. It also tells you when your tenant has an
+or newer, which snouty needs. It warns about each command or flag that needs a
+newer release than your tenant has. It also tells you when your tenant has an
 Antithesis registry that the registry setting does not use. Use --offline to
 skip the checks that contact the API.
 

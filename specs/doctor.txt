@@ -81,6 +81,18 @@ env ANTITHESIS_PASSWORD=
 [!staging] stderr 'snouty needs tenant release 67\.0 or newer'
 [!staging] ! snouty doctor --json
 [!staging] stdout '"id": "tenant_release",\s*"status": "error"'
+[!staging] ! stdout '"id": "run_coverage"'
+
+# On a supported release, doctor warns about each feature that needs a newer
+# one, and still succeeds.
+[!staging] mock-server 200 '{"latest_api_version":"v1","release_version":"67.0"}'
+[!staging] set-env ANTITHESIS_API_KEY ${FAKE_API_KEY_A}
+[!staging] snouty doctor
+[!staging] stderr '^  ⚠ tenant release 67\.0 is too old for `snouty runs coverage`$'
+[!staging] stderr '`snouty debug --max-compute-hours` needs tenant release 69\.0 or newer'
+[!staging] snouty doctor --json
+[!staging] stdout '"id": "run_coverage",\s*"status": "warn"'
+[!staging] stdout '"id": "debug_compute_hours",\s*"status": "warn"'
 
 # A 404 for the version endpoint fails the API check.
 [!staging] mock-server 404 '{}'

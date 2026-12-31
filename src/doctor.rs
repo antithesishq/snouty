@@ -3,7 +3,7 @@ use log::debug;
 use reqwest::StatusCode;
 use serde::Serialize;
 
-use crate::api::{AntithesisApi, ApiVersion, HttpClient, normalize_base_url};
+use crate::api::{AntithesisApi, ApiVersion, HttpClient, MIN_COVERAGE_RELEASE, normalize_base_url};
 use crate::auth::{
     AuthenticationInfo, CredentialSource, CredentialStore, KEYCHAIN_ENTRY_NAME, OidcFetchError,
     PASSWORD_VAR_NAME, RenewalError, SourcedCredential, USERNAME_VAR_NAME, UnsupportedPassword,
@@ -140,6 +140,8 @@ enum CheckId {
     CredentialSources,
     Api,
     TenantRelease,
+    RunCoverage,
+    DebugComputeHours,
     OauthConfigured,
 }
 
@@ -550,30 +552,71 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
 /// The oldest tenant release that snouty supports.
 const MIN_TENANT_RELEASE: (u64, u64) = (67, 0);
 
-/// Verify that snouty supports the tenant release. An unparsable release
-/// version reports nothing, because the check would guess.
-fn tenant_release_check(version: &ApiVersion) -> Option<Check> {
-    if version.release? >= MIN_TENANT_RELEASE {
-        return None;
+/// A subcommand or flag that fails on a tenant older than `min`, which is newer
+/// than [`MIN_TENANT_RELEASE`]. Delete it when the minimum reaches `min`.
+struct NewerFeature {
+    id: CheckId,
+    usage: &'static str,
+    min: (u64, u64),
+}
+
+const NEWER_FEATURES: [NewerFeature; 2] = [
+    NewerFeature {
+        id: CheckId::RunCoverage,
+        usage: "snouty runs coverage",
+        min: MIN_COVERAGE_RELEASE,
+    },
+    NewerFeature {
+        id: CheckId::DebugComputeHours,
+        usage: "snouty debug --max-compute-hours",
+        min: (69, 0),
+    },
+];
+
+/// Fail when snouty does not support the tenant release. On a supported
+/// release, warn about each feature that needs a newer one. An unparsable
+/// release version reports nothing, because the checks would guess.
+fn tenant_release_checks(version: &ApiVersion) -> Vec<Check> {
+    let Some(release) = version.release else {
+        return Vec::new();
+    };
+    let upgrade = "request that your Antithesis tenant is upgraded";
+    if release < MIN_TENANT_RELEASE {
+        let (major, minor) = MIN_TENANT_RELEASE;
+        return vec![
+            Check::fail(
+                CheckId::TenantRelease,
+                format!(
+                    "tenant release {} is too old for snouty",
+                    version.release_version
+                ),
+            )
+            .note(
+                Level::Error,
+                format!("snouty needs tenant release {major}.{minor} or newer"),
+            )
+            .note(Level::Note, upgrade),
+        ];
     }
-    let (major, minor) = MIN_TENANT_RELEASE;
-    Some(
-        Check::fail(
-            CheckId::TenantRelease,
-            format!(
-                "tenant release {} is too old for snouty",
-                version.release_version
-            ),
-        )
-        .note(
-            Level::Error,
-            format!("snouty needs tenant release {major}.{minor} or newer"),
-        )
-        .note(
-            Level::Note,
-            "request that your Antithesis tenant is upgraded",
-        ),
-    )
+    NEWER_FEATURES
+        .into_iter()
+        .filter(|feature| release < feature.min)
+        .map(|NewerFeature { id, usage, min }| {
+            let (major, minor) = min;
+            Check::warn(
+                id,
+                format!(
+                    "tenant release {} is too old for `{usage}`",
+                    version.release_version
+                ),
+            )
+            .note(
+                Level::Warning,
+                format!("`{usage}` needs tenant release {major}.{minor} or newer"),
+            )
+            .note(Level::Note, upgrade)
+        })
+        .collect()
 }
 
 /// Map a `GET /api/version` probe into a check. Pure over the result so it
@@ -720,7 +763,7 @@ pub async fn cmd_doctor(
             } else {
                 let version = api.get_version().await;
                 if let Ok(version) = &version {
-                    checks.extend(tenant_release_check(version));
+                    checks.extend(tenant_release_checks(version));
                     // A base_url setting most often names a proxy, which
                     // then serves the registry too.
                     if let Some(configured) = settings.registry()
@@ -1115,26 +1158,26 @@ mod tests {
         );
     }
 
-    // ---- tenant_release_check ------------------------------------------
+    // ---- tenant_release_checks -----------------------------------------
 
     #[test]
-    fn tenant_release_check_fails_below_the_minimum() {
-        let check = |release: &str| {
-            tenant_release_check(&ApiVersion::new("v1".into(), release.into()))
-                .map(|check| (check.status, check.message))
+    fn tenant_release_checks_fail_below_the_minimum_and_warn_below_a_feature() {
+        let checks = |release: &str| {
+            tenant_release_checks(&ApiVersion::new("v1".into(), release.into()))
+                .into_iter()
+                .map(|check| (check.id, check.status))
+                .collect::<Vec<_>>()
         };
-        let (major, minor) = MIN_TENANT_RELEASE;
-        assert_eq!(check(&format!("{major}.{minor}")), None);
-        assert_eq!(check(&format!("{}.0", major + 1)), None);
+        let debug = (CheckId::DebugComputeHours, Status::Warn);
+        assert_eq!(checks("66.9"), [(CheckId::TenantRelease, Status::Error)]);
         assert_eq!(
-            check(&format!("{}.9", major - 1)),
-            Some((
-                Status::Error,
-                format!("tenant release {}.9 is too old for snouty", major - 1)
-            ))
+            checks("67.0"),
+            [(CheckId::RunCoverage, Status::Warn), debug]
         );
+        assert_eq!(checks("68.0"), [debug]);
+        assert_eq!(checks("69.0"), []);
         // An unparsable release says nothing rather than guessing.
-        assert_eq!(check("unknown"), None);
+        assert_eq!(checks("unknown"), []);
     }
 
     #[test]

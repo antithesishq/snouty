@@ -139,7 +139,7 @@ enum CheckId {
     },
     CredentialSources,
     Api,
-    TenantRelease,
+    MinTenantVersion,
     RunCoverage,
     DebugComputeHours,
     OauthConfigured,
@@ -549,11 +549,13 @@ fn collect_checks(settings: &Settings) -> (Vec<Check>, Option<SourcedCredential>
     (checks, in_use)
 }
 
-/// The oldest tenant release that snouty supports.
-const MIN_TENANT_RELEASE: (u64, u64) = (67, 0);
+/// The oldest tenant release that snouty supports. When you raise it, also
+/// update the README and `help/doctor.txt`, and delete the entries of
+/// [`NEWER_FEATURES`] that it reaches.
+const MIN_TENANT_VERSION: (u64, u64) = (67, 0);
 
 /// A subcommand or flag that fails on a tenant older than `min`, which is newer
-/// than [`MIN_TENANT_RELEASE`]. Delete it when the minimum reaches `min`.
+/// than [`MIN_TENANT_VERSION`].
 struct NewerFeature {
     id: CheckId,
     usage: &'static str,
@@ -576,16 +578,16 @@ const NEWER_FEATURES: [NewerFeature; 2] = [
 /// Fail when snouty does not support the tenant release. On a supported
 /// release, warn about each feature that needs a newer one. An unparsable
 /// release version reports nothing, because the checks would guess.
-fn tenant_release_checks(version: &ApiVersion) -> Vec<Check> {
+fn tenant_version_checks(version: &ApiVersion) -> Vec<Check> {
     let Some(release) = version.release else {
         return Vec::new();
     };
     let upgrade = "request that your Antithesis tenant is upgraded";
-    if release < MIN_TENANT_RELEASE {
-        let (major, minor) = MIN_TENANT_RELEASE;
+    if release < MIN_TENANT_VERSION {
+        let (major, minor) = MIN_TENANT_VERSION;
         return vec![
             Check::fail(
-                CheckId::TenantRelease,
+                CheckId::MinTenantVersion,
                 format!(
                     "tenant release {} is too old for snouty",
                     version.release_version
@@ -763,7 +765,7 @@ pub async fn cmd_doctor(
             } else {
                 let version = api.get_version().await;
                 if let Ok(version) = &version {
-                    checks.extend(tenant_release_checks(version));
+                    checks.extend(tenant_version_checks(version));
                     // A base_url setting most often names a proxy, which
                     // then serves the registry too.
                     if let Some(configured) = settings.registry()
@@ -1158,18 +1160,18 @@ mod tests {
         );
     }
 
-    // ---- tenant_release_checks -----------------------------------------
+    // ---- tenant_version_checks -----------------------------------------
 
     #[test]
-    fn tenant_release_checks_fail_below_the_minimum_and_warn_below_a_feature() {
+    fn tenant_version_checks_fail_below_the_minimum_and_warn_below_a_feature() {
         let checks = |release: &str| {
-            tenant_release_checks(&ApiVersion::new("v1".into(), release.into()))
+            tenant_version_checks(&ApiVersion::new("v1".into(), release.into()))
                 .into_iter()
                 .map(|check| (check.id, check.status))
                 .collect::<Vec<_>>()
         };
         let debug = (CheckId::DebugComputeHours, Status::Warn);
-        assert_eq!(checks("66.9"), [(CheckId::TenantRelease, Status::Error)]);
+        assert_eq!(checks("66.9"), [(CheckId::MinTenantVersion, Status::Error)]);
         assert_eq!(
             checks("67.0"),
             [(CheckId::RunCoverage, Status::Warn), debug]

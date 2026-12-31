@@ -80,7 +80,7 @@ env ANTITHESIS_PASSWORD=
 [!staging] stderr '^  ✗ tenant release 62\.0 is too old for snouty$'
 [!staging] stderr 'snouty needs tenant release 67\.0 or newer'
 [!staging] ! snouty doctor --json
-[!staging] stdout '"id": "tenant_release",\s*"status": "error"'
+[!staging] stdout '"id": "min_tenant_version",\s*"status": "error"'
 [!staging] ! stdout '"id": "run_coverage"'
 
 # On a supported release, doctor warns about each feature that needs a newer

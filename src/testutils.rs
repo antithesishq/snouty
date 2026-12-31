@@ -1,15 +1,21 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use color_eyre::eyre::OptionExt;
+
 #[cfg(test)]
 pub mod auth;
 pub mod fake_secrets;
 
+use crate::api::{AntithesisApi, ResponseCache};
+use crate::auth::AuthenticationInfo;
 use crate::container::{ContainerRuntime, DockerRuntime, PodmanRuntime, docker_is_podman};
 pub use crate::env::TEST_SECOND_MS_VAR_NAME;
+use crate::settings::Settings;
 
 /// A reqwest client with default settings.
 pub fn test_client() -> reqwest::Client {
@@ -19,6 +25,24 @@ pub fn test_client() -> reqwest::Client {
 /// A GET from `test_client`, in place of the disallowed `reqwest::get`.
 pub async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
     test_client().get(url).send().await
+}
+
+/// A client for the server that a snouty with only `env_vars` uses. It sends
+/// each request to the server.
+// The spec harness passes a map with the default hasher.
+#[allow(clippy::implicit_hasher)]
+pub fn uncached_api(env_vars: &HashMap<String, String>) -> color_eyre::Result<AntithesisApi> {
+    let api_key = env_vars
+        .get("ANTITHESIS_API_KEY")
+        .ok_or_eyre("ANTITHESIS_API_KEY is not set")?;
+    AntithesisApi::build(
+        &Settings::for_server(env_vars)?,
+        AuthenticationInfo::ApiKey {
+            api_key: api_key.clone(),
+        },
+        false,
+        ResponseCache::Disabled,
+    )
 }
 
 /// Return all container runtimes that are actually usable on this machine.
@@ -1516,24 +1540,24 @@ fn mock_route_coverage_locations(run_id: &str, query: Option<&str>) -> (u16, Str
 type MockModule = (
     &'static str,
     &'static str,
-    Option<&'static str>,
+    Option<(&'static str, u64)>,
     &'static [(&'static str, &'static str)],
 );
 
-/// The modules of every known run: (`module_id`, name, language, the
-/// instances as (container, program)). The module without a language has no
-/// symbol catalog.
+/// The modules of every known run: (`module_id`, name, the language and the
+/// number of files of its symbol catalog, the instances as (container,
+/// program)).
 const MOCK_MODULES: &[MockModule] = &[
     (
         "d85d838a38496ad7233432355829abc7d2333c33",
         "rusthello",
-        Some("native"),
+        Some(("native", 2)),
         &[("rustok", "/usr/local/bin/rusthello")],
     ),
     (
         "go-20e55e2f1623",
         "instrhello/internal/work",
-        Some("Go"),
+        Some(("Go", 1)),
         &[
             ("goworker", "/usr/local/bin/worker"),
             ("driver", "/usr/local/bin/driver"),
@@ -1553,10 +1577,10 @@ fn mock_route_list_run_modules(run_id: &str) -> (u16, String) {
     }
     let data: Vec<serde_json::Value> = MOCK_MODULES
         .iter()
-        .map(|&(module_id, name, language, _)| match language {
-            Some(language) => serde_json::json!({
+        .map(|&(module_id, name, catalog, _)| match catalog {
+            Some((language, num_files)) => serde_json::json!({
                 "module_id": module_id, "name": name, "has_catalog": true,
-                "language": language, "instrumentor": "mock", "num_files": 1,
+                "language": language, "instrumentor": "mock", "num_files": num_files,
                 "num_functions": 2, "num_locations": 9,
             }),
             None => serde_json::json!({

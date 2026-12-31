@@ -8,16 +8,16 @@ use color_eyre::Section;
 use color_eyre::eyre::{Report, Result, WrapErr};
 use futures_util::TryStreamExt;
 use indexmap::IndexMap;
-use jiff::SignedDuration;
+use jiff::Span;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{AntithesisApi, LauncherDetail};
-use crate::cli::{LaunchersCommands, launch_flags};
+use crate::cli::{LaunchersCommands, launch_flags, tree};
 use crate::error::user_error;
 use crate::params::{
     ANT_DURATION, ANT_IS_EPHEMERAL, ANT_REPORT_RECIPIENTS, ANT_SETUP_TIMEOUT, ATTRS_PREFIX, Params,
-    RUN_PREFIX, VCS_PREFIX,
+    RUN_PREFIX, VCS_PREFIX, mark_secret,
 };
 use crate::render::{
     CodeSpans, OutputOptions, count, render_kv, sanitize, sanitize_multiline, terminal_width,
@@ -48,6 +48,20 @@ fn flag_name(key: &str) -> Option<String> {
         return Some((*flag).to_owned());
     }
     Some(key.strip_prefix(ANT_PREFIX)?.replace('_', "-"))
+}
+
+/// Whether the built-in flag `flag` refuses one of `choices`, because the
+/// tenant is newer than this snouty.
+fn built_in_flag_refuses(flag: &str, choices: &[String]) -> bool {
+    let values = tree::find(&["launch"])
+        .expect("snouty has a launch command")
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(flag))
+        .map_or_default(clap::Arg::get_possible_values);
+    !values.is_empty()
+        && choices
+            .iter()
+            .any(|choice| !values.iter().any(|value| value.matches(choice, false)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,7 +96,7 @@ impl ParamKind {
                 Err(format!("expected one of: {}", choices.join(", ")))
             }
             // Reads the ISO 8601 form and `1h30m`.
-            Self::Duration => match value.parse::<SignedDuration>() {
+            Self::Duration => match value.parse::<Span>() {
                 Ok(duration) if !duration.is_negative() => Ok(duration.to_string()),
                 _ => Err("expected a duration, such as 1h30m".to_owned()),
             },
@@ -184,6 +198,9 @@ impl Param {
     /// How `snouty launch` takes the param: its flag, or `--param`.
     fn usage(&self) -> String {
         match (flag_name(&self.key), &self.kind) {
+            (Some(flag), ParamKind::Choice(choices)) if built_in_flag_refuses(&flag, choices) => {
+                format!("--param {}={}", self.key, self.kind)
+            }
             // A built-in flag, which takes no value.
             (Some(flag), ParamKind::Boolean) if self.key == ANT_IS_EPHEMERAL => {
                 format!("--{flag}")
@@ -294,7 +311,7 @@ impl LauncherParams {
                 })?;
             params.insert(param.key.clone(), wire_value);
             if param.kind == ParamKind::Secret {
-                params.mark_secret(param.key.clone());
+                mark_secret(param.key.clone());
             }
         }
         for key in params.as_map().keys() {
@@ -354,57 +371,6 @@ pub fn unknown_launcher(launcher: &str) -> Report {
         .suggestion("run `snouty launchers list` to see the launchers on your tenant")
 }
 
-pub async fn cmd_launchers(
-    command: LaunchersCommands,
-    settings: &Settings,
-    OutputOptions { json, verbose }: OutputOptions,
-) -> Result<()> {
-    let api = AntithesisApi::new(settings, verbose)?;
-    match command {
-        LaunchersCommands::List => {
-            let mut launchers = std::pin::pin!(api.stream_launchers());
-            if json {
-                while let Some(launcher) = launchers.try_next().await? {
-                    let line = json!({
-                        "name": launcher.name,
-                        "display_name": launcher.display_name,
-                        "description": launcher.description,
-                    });
-                    writeln!(stdio::stdout(), "{line}")?;
-                }
-                return Ok(());
-            }
-            let launchers: Vec<LauncherDetail> = launchers.try_collect().await?;
-            if !launchers.is_empty() {
-                let table = render_launchers_table(&launchers, terminal_width());
-                writeln!(stdio::stdout(), "{table}")?;
-            }
-            eprintln!("{}", count(launchers.len(), "launcher"));
-        }
-        LaunchersCommands::Show { launcher } => {
-            let detail = api
-                .get_launcher(&launcher)
-                .await?
-                .ok_or_else(|| unknown_launcher(&launcher))?;
-            if json {
-                writeln!(
-                    stdio::stdout(),
-                    "{}",
-                    serde_json::to_string_pretty(&detail)?
-                )?;
-            } else {
-                let params = LauncherParams::try_from(&detail)?;
-                write!(
-                    stdio::stdout(),
-                    "{}",
-                    render_launcher(&detail, &params, terminal_width())
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn render_launchers_table(launchers: &[LauncherDetail], width: usize) -> String {
     let rows = launchers.iter().map(|launcher| {
         vec![
@@ -461,6 +427,57 @@ fn render_launcher(launcher: &LauncherDetail, params: &LauncherParams, width: us
     out
 }
 
+pub async fn cmd_launchers(
+    command: LaunchersCommands,
+    settings: &Settings,
+    OutputOptions { json, verbose }: OutputOptions,
+) -> Result<()> {
+    let api = AntithesisApi::new(settings, verbose)?;
+    match command {
+        LaunchersCommands::List => {
+            let mut launchers = std::pin::pin!(api.stream_launchers());
+            if json {
+                while let Some(launcher) = launchers.try_next().await? {
+                    let line = json!({
+                        "name": launcher.name,
+                        "display_name": launcher.display_name,
+                        "description": launcher.description,
+                    });
+                    writeln!(stdio::stdout(), "{line}")?;
+                }
+                return Ok(());
+            }
+            let launchers: Vec<LauncherDetail> = launchers.try_collect().await?;
+            if !launchers.is_empty() {
+                let table = render_launchers_table(&launchers, terminal_width());
+                writeln!(stdio::stdout(), "{table}")?;
+            }
+            eprintln!("{}", count(launchers.len(), "launcher"));
+        }
+        LaunchersCommands::Show { launcher } => {
+            let detail = api
+                .get_launcher(&launcher)
+                .await?
+                .ok_or_else(|| unknown_launcher(&launcher))?;
+            if json {
+                writeln!(
+                    stdio::stdout(),
+                    "{}",
+                    serde_json::to_string_pretty(&detail)?
+                )?;
+            } else {
+                let params = LauncherParams::try_from(&detail)?;
+                write!(
+                    stdio::stdout(),
+                    "{}",
+                    render_launcher(&detail, &params, terminal_width())
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +495,10 @@ mod tests {
                     "antithesis.performance_tier": {
                         "type": "string", "enum": ["standard", "fast"], "default": "standard",
                         "description": "Higher tiers explore faster.",
+                    },
+                    // `--fault-tolerance` does not know `extreme`.
+                    "antithesis.fault_tolerance": {
+                        "type": "string", "enum": ["none", "extreme"],
                     },
                     "antithesis.setup_timeout": {"type": "number", "default": 5},
                     "antithesis.fault_overrides.none": {
@@ -527,6 +548,7 @@ mod tests {
         Params:
           --performance-tier <standard|fast> [default: standard]
               Higher tiers explore faster.
+          --param antithesis.fault_tolerance=<none|extreme>
           --setup-timeout <DURATION> [default: 5m]
           --deep.er.max-rate <NUMBER>
           --warm-up <DURATION>
@@ -610,22 +632,11 @@ mod tests {
     /// A value from a flag is already in the form that the API takes.
     #[test]
     fn check_puts_a_duration_in_the_form_that_the_api_takes() {
-        for value in ["1h30m", "PT1H30M"] {
+        for (value, wire) in [("1h30m", "PT1H30M"), ("PT1H30M", "PT1H30M"), ("P1D", "P1D")] {
             let mut params = resolve("warm-up", Some(value)).unwrap();
             self::params().check(&mut params).unwrap();
-            assert_eq!(params.get("antithesis.warm_up"), Some("PT1H30M"), "{value}");
+            assert_eq!(params.get("antithesis.warm_up"), Some(wire), "{value}");
         }
-    }
-
-    #[test]
-    fn check_hides_a_secret_from_the_log() {
-        let mut params = resolve("password", Some("hunter2")).unwrap();
-        self::params().check(&mut params).unwrap();
-        assert_eq!(params.get("antithesis.password"), Some("hunter2"));
-        assert_eq!(
-            params.to_redacted_map()["antithesis.password"],
-            "[REDACTED]"
-        );
     }
 
     /// Params that differ get flags that differ, at any depth.

@@ -1195,7 +1195,8 @@ const MOCK_USAGE: &[(&str, f64, &str, &str)] = &[
 ];
 
 /// Some of the params of two launchers, as orbitinghail, release 70.0,
-/// reports them, with short descriptions.
+/// reports them, with short descriptions. `antithesis.license` is not in it: it
+/// is a secret param, in the form that the OpenAPI spec gives.
 const MOCK_LAUNCHERS: &str = r#"[
   {"name": "basic_test", "display_name": "Basic Test", "description": "Run a compose config",
    "param_schema": {"type": "object", "properties": {"params": {
@@ -1209,6 +1210,7 @@ const MOCK_LAUNCHERS: &str = r#"[
      "type": "object", "additionalProperties": {}, "properties": {
        "antithesis.performance_tier": {"type": "string", "enum": ["standard", "fast", "turbo"], "default": "standard", "description": "Higher tiers explore faster."},
        "antithesis.fault_overrides.none": {"type": "string", "description": "Containers that run without faults.", "x-advanced": true},
+       "antithesis.license": {"type": "string", "format": "password"},
        "antithesis.is_ephemeral": {"type": "boolean", "default": false, "x-advanced": true},
        "custom.timing_fuzzing": {"type": "boolean", "default": false, "description": "Perturb the scheduling.", "x-advanced": true},
        "custom.enabled_faults": {"type": "string", "default": "network,container_stop", "description": "Faults to enable."}

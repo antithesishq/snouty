@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
+use std::sync::{PoisonError, RwLock};
 
 use jsonschema::Validator;
 use log::debug;
@@ -103,8 +104,6 @@ pub struct DuplicateKey(pub String);
 #[derive(Debug, Clone, Default)]
 pub struct Params {
     inner: Map<String, Value>,
-    /// The keys that a launcher's schema marks as secret.
-    secrets: HashSet<String>,
 }
 
 impl Params {
@@ -244,21 +243,11 @@ impl Params {
         Ok(())
     }
 
-    /// Hides the value of `key` from [`Self::to_redacted_map`].
-    pub fn mark_secret(&mut self, key: String) {
-        self.secrets.insert(key);
-    }
-
     /// Get a redacted copy of the params for safe display in logs/CI.
     /// Sensitive fields (tokens, emails) are replaced with "[REDACTED]".
     pub fn to_redacted_map(&self) -> Map<String, Value> {
         let mut map = self.inner.clone();
         redact_map(&mut map);
-        for key in &self.secrets {
-            if let Some(value) = map.get_mut(key) {
-                *value = Value::String(REDACTED.to_owned());
-            }
-        }
         map
     }
 }
@@ -269,14 +258,21 @@ impl FromIterator<KVPair> for Params {
             .into_iter()
             .map(|KVPair { key, value }| (key, Value::String(value)))
             .collect();
-        Self {
-            inner,
-            secrets: HashSet::new(),
-        }
+        Self { inner }
     }
 }
 
-const REDACTED: &str = "[REDACTED]";
+/// The keys that a launcher's schema marks as secret. They are global, so that
+/// each log hides them, also one that sees only the request body.
+static SECRET_KEYS: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Hides the value of the param `key` in every log from now on.
+pub fn mark_secret(key: String) {
+    SECRET_KEYS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key);
+}
 
 /// Replaces the value of each sensitive param in `json`, at any depth.
 /// Returns whether it replaced one.
@@ -296,7 +292,7 @@ fn redact_map(map: &mut Map<String, Value>) -> bool {
     map.iter_mut()
         .map(|(key, value)| {
             if is_sensitive_key(key) {
-                *value = Value::String(REDACTED.to_owned());
+                *value = Value::String("[REDACTED]".to_owned());
                 true
             } else {
                 redact_sensitive(value)
@@ -308,7 +304,12 @@ fn redact_map(map: &mut Map<String, Value>) -> bool {
 // A key suffix, not a file extension.
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_sensitive_key(key: &str) -> bool {
-    key.ends_with(".token") || key == ANT_REPORT_RECIPIENTS
+    key.ends_with(".token")
+        || key == ANT_REPORT_RECIPIENTS
+        || SECRET_KEYS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key)
 }
 
 /// The platform compiles each filter pattern into a 1024-byte buffer

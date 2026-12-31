@@ -75,6 +75,16 @@ stderr -literal 'did you mean `--param`?'
 snouty launch --launcher advanced_test --max-compute_hours 24
 stderr '"antithesis.max_compute_hours": "24"'
 
+# No log shows a param that the launcher marks as secret.
+snouty --verbose launch --launcher advanced_test --license ${FAKE_GITHUB_TOKEN}
+stderr '"antithesis.license": "\[REDACTED\]"'
+stderr '"antithesis.license":"\[REDACTED\]"'
+! stderr ${FAKE_GITHUB_TOKEN@R}
+
+# A launcher name that would change the request path is refused.
+! snouty launch --launcher '..\usage' --test-name smoke
+stderr 'invalid launcher name'
+
 # A close flag is suggested.
 ! snouty launch --launcher advanced_test --fault-overrides-none a
 stderr -literal '--fault-overrides.none <STRING>'

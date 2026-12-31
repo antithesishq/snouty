@@ -793,11 +793,17 @@ pub struct DoctorArgs {
 #[derive(Args)]
 pub struct LaunchArgs {
     /// Launcher name (e.g., basic_test, basic_k8s_test)
-    #[arg(short, long, default_value = "basic_test", conflicts_with = "webhook")]
+    #[arg(
+        short,
+        long,
+        default_value = "basic_test",
+        value_parser = parse_launcher_name,
+        conflicts_with = "webhook"
+    )]
     pub launcher: String,
 
     /// Deprecated alias for --launcher
-    #[arg(short, long, hide = true)]
+    #[arg(short, long, hide = true, value_parser = parse_launcher_name)]
     pub webhook: Option<String>,
 
     /// Local config dir (docker-compose.yaml or a manifests/ subdir), auto-built

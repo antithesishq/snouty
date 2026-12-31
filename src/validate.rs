@@ -1393,7 +1393,7 @@ services:
     }
 
     /// The file appears after the watcher starts polling.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn detects_late_file_creation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
@@ -1413,7 +1413,7 @@ services:
     }
 
     /// The event arrives in a later append, after unrelated lines.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn detects_appended_event() {
         let dir = tempfile::tempdir().unwrap();
         let service_dir = dir.path().join("app");
@@ -1437,7 +1437,7 @@ services:
     }
 
     /// Non-complete status values are ignored.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ignores_non_complete_status() {
         let dir = tempfile::tempdir().unwrap();
         let service_dir = dir.path().join("app");
@@ -1461,7 +1461,7 @@ services:
     }
 
     /// The event is split across two writes (partial line buffering).
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn handles_partial_line() {
         let dir = tempfile::tempdir().unwrap();
         let service_dir = dir.path().join("app");
@@ -1522,7 +1522,7 @@ services:
     /// stays at least as long. Tailing from a stored offset never re-read that
     /// region and missed the event even though it was on disk.
     /// Regression test for #216.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn detects_event_written_over_already_read_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let service_dir = dir.path().join("app");

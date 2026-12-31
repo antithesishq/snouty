@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import base64
 import codecs
+import contextlib
 import fnmatch
 import functools
 import hashlib
@@ -80,6 +81,7 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -273,8 +275,11 @@ class Snouty:
         for child in children:
             if isinstance(child, subprocess.Popen):
                 child.kill()
-            else:
-                child.terminate(force=True)
+            elif child.pid is not None and not child.terminated:
+                # Only `finish` can reap the child: pexpect's own `kill` and
+                # `terminate` also reap it, and `finish` then raises.
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(child.pid, signal.SIGKILL)
 
     def _track(self, child: pexpect.spawn | subprocess.Popen[str], live: bool) -> None:
         with self._children_lock:

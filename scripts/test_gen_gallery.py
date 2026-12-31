@@ -135,13 +135,24 @@ class TerminalCapture(unittest.TestCase):
         self.assertEqual(result.stdout, "before\n")
 
     def test_kill_children_ends_running_commands_on_both_captures(self):
-        code = "import sys, time; print('before', flush=True); time.sleep(30)"
-        terminal = gallery.in_background(lambda: self.snouty.run(["-c", code]))
-        pipe = gallery.in_background(lambda: self.snouty.run(["-c", code, "--json"]))
-        deadline = time.monotonic() + 10
-        while len(self.snouty._children) < 2 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        time.sleep(0.5)
+        code = (
+            "import pathlib, sys, time; print('before', flush=True); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(30)"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            printed = [Path(directory) / name for name in ("terminal", "pipe")]
+            terminal = gallery.in_background(
+                lambda: self.snouty.run(["-c", code, str(printed[0])])
+            )
+            pipe = gallery.in_background(
+                lambda: self.snouty.run(["-c", code, str(printed[1]), "--json"])
+            )
+            deadline = time.monotonic() + 10
+            while len(self.snouty._children) < 2 or not all(
+                path.exists() for path in printed
+            ):
+                self.assertLess(time.monotonic(), deadline, "a command did not start")
+                time.sleep(0.05)
         self.snouty.kill_children()
         self.assertEqual(pipe.result(timeout=10).stdout, "before\n")
         self.assertIn("before", terminal.result(timeout=10).combined)

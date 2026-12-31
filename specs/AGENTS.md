@@ -115,7 +115,9 @@ fixture.
   `-- <snouty args>`, a matching line counts only when snouty, run with those
   args and `$R_<key>` set to that line's value, succeeds and prints to stdout.
   It skips a line where snouty prints nothing or fails with a 404, fails on
-  any other error, and tries at most 25 matching lines.
+  any other error, and tries at most 100 matching lines. It probes 8 lines at
+  a time, but the first line in order that passes wins, and it stops the
+  probes of later lines.
 - `file <path> <pattern>`: match a file's contents against a regex. The
   pattern does not get the `(?m)` flag. After `isolate-home`, `~` in the path
   is that `$HOME`.
@@ -167,6 +169,6 @@ because GitHub does not pass secrets there. These rules follow:
   picked, such as its launcher or its report link. When you move an
   assertion behind `[!staging]`, keep an unprefixed shape assertion for the
   same endpoint: staging is the only check for server drift.
-- Among the tenant's 100 newest completed runs, one of the first 25 from a
-  test launcher must have build logs. `runs.txt` captures that run's id and
+- Among the tenant's 100 newest completed runs, one from a test launcher must
+  have build logs. `runs.txt` captures that run's id and
   every later command uses it.

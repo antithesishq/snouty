@@ -17,11 +17,10 @@ use super::{
 };
 use crate::{
     known_path::read_to_string_if_file_exists,
-    settings::{back_up_unparsable_file, global_settings_dir, mkdir, write_atomically},
+    settings::{back_up_unparsable_file, credentials_file_path, mkdir, write_atomically},
     tag::{Tag, Tagged},
 };
 
-const CREDENTIALS_FILENAME: &str = "credentials.toml";
 /// The keychain entry name of the default profile of earlier releases, so
 /// that an upgrade finds the stored credential.
 pub const KEYCHAIN_ENTRY_NAME: &str = "_default_";
@@ -96,12 +95,6 @@ impl CredentialStore {
     pub(super) fn credentials_file() -> Option<Self> {
         credentials_file_path().map(|path| Self::CredentialsFile { path })
     }
-}
-
-/// Where the credentials file is, or `None` when the global settings dir is
-/// unknown. The file need not exist.
-pub(crate) fn credentials_file_path() -> Option<PathBuf> {
-    global_settings_dir().map(|dir| dir.join(CREDENTIALS_FILENAME))
 }
 
 #[derive(Clone, Serialize, Deserialize)]

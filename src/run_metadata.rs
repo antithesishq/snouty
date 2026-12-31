@@ -256,7 +256,7 @@ pub async fn post_pending_status(params: &Params) -> Option<Result<String>> {
         None => STATUS_CONTEXT.to_owned(),
     };
     let post = async {
-        crate::api::client_builder()
+        crate::http_client::client_builder()
             .timeout(STATUS_REQUEST_TIMEOUT)
             .user_agent(crate::user_agent::user_agent())
             .build()?

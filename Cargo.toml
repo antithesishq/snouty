@@ -62,7 +62,7 @@ progenitor-client = "0.17.0"
 reqwest = { version = "0.13.1", default-features = false, features = ["http2", "json", "query", "stream", "rustls-no-provider"] }
 # aws-lc-rs, not ring: ring makes a smaller binary but cannot verify ECDSA
 # P-521 signatures, and some TLS-inspecting corporate proxies sign with a
-# P-521 root. api::client_builder installs it.
+# P-521 root. http_client::client_builder installs it.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 color-eyre = { version = "0.6", default-features = false }
 futures-util = "0.3"

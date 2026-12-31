@@ -11,9 +11,9 @@ use tempfile::NamedTempFile;
 
 mod snippet;
 
-use crate::api::client_builder;
 use crate::cli::DocsCommands;
 use crate::error::user_error;
+use crate::http_client::client_builder;
 use crate::render::OutputOptions;
 use crate::tree;
 use crate::user_agent::user_agent;

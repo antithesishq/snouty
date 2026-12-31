@@ -17,11 +17,11 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::api::{client_builder, cut_lines, error_body_message, read_error_body};
 use crate::api_cache::{self, ApiCache, CachePolicy, Metadata};
 use crate::cli::{PluginCommands, PluginInstallArgs};
 use crate::env;
 use crate::error::user_error;
+use crate::http_client::{client_builder, cut_lines, error_body_message, read_error_body};
 use crate::settings::Settings;
 use crate::tag::Tagged;
 use crate::user_agent::user_agent;

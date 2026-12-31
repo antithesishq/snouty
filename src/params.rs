@@ -6,7 +6,6 @@ use color_eyre::Section;
 use color_eyre::eyre::Result;
 
 use crate::api::PerformanceTier;
-use crate::cli::KVPair;
 use crate::error::user_error;
 
 const SCHEMA: &str = include_str!("params_schema.json");
@@ -95,6 +94,46 @@ pub const ANT_DEBUGGING_DURATION: &str = "antithesis.debugging.duration";
 #[derive(Debug)]
 pub struct DuplicateKey(pub String);
 
+#[derive(Debug)]
+pub enum ParseKVPairError {
+    MissingEquals,
+    EmptyKey,
+}
+
+impl std::fmt::Display for ParseKVPairError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ParseKVPairError::MissingEquals => "expected key=value",
+            ParseKVPairError::EmptyKey => "the key is empty",
+        })
+    }
+}
+
+impl std::error::Error for ParseKVPairError {}
+
+/// A `key=value` argument, such as `--param`. The value may contain `=`:
+/// only the first `=` splits.
+#[derive(Debug, Clone)]
+pub struct KVPair {
+    pub key: String,
+    pub value: String,
+}
+
+impl std::str::FromStr for KVPair {
+    type Err = ParseKVPairError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (key, value) = s.split_once('=').ok_or(ParseKVPairError::MissingEquals)?;
+        if key.is_empty() {
+            return Err(ParseKVPairError::EmptyKey);
+        }
+        Ok(Self {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+}
+
 /// Params parsed from CLI arguments and validated against the JSON schema.
 #[derive(Debug, Clone, Default)]
 pub struct Params {
@@ -116,7 +155,7 @@ impl Params {
         Ok(pairs
             .into_iter()
             .map(|pair| pair.as_ref().parse())
-            .collect::<std::result::Result<_, crate::cli::ParseKVPairError>>()?)
+            .collect::<std::result::Result<_, ParseKVPairError>>()?)
     }
 
     /// Validate params against the test params schema, and check the pattern

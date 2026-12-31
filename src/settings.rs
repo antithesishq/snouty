@@ -82,6 +82,12 @@ pub fn global_settings_dir() -> Option<PathBuf> {
         .or_else(|| xdg_snouty_dir("XDG_CONFIG_HOME", ".config"))
 }
 
+/// Where the credentials file is, or `None` when the global settings dir is
+/// unknown. The file need not exist.
+pub fn credentials_file_path() -> Option<PathBuf> {
+    global_settings_dir().map(|dir| dir.join("credentials.toml"))
+}
+
 pub fn cache_dir() -> Option<PathBuf> {
     xdg_snouty_dir("XDG_CACHE_HOME", ".cache")
 }

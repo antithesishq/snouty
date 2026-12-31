@@ -1377,7 +1377,7 @@ mod tests {
 
     #[tokio::test]
     async fn version_unreachable_names_the_host_and_includes_the_error() {
-        let refused = crate::api::client_builder()
+        let refused = crate::http_client::client_builder()
             .build()
             .unwrap()
             .get("http://127.0.0.1:1")

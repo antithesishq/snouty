@@ -4,8 +4,7 @@ use std::io::Write;
 use color_eyre::eyre::Result;
 use serde_json::{Map, Value, json};
 
-use super::Settings;
-use crate::auth::credentials_file_path;
+use super::{Settings, credentials_file_path};
 use crate::features::{self, Feature};
 use crate::known_path::{KnownPath, KnownPathKind};
 use crate::render::{render_kv, sanitize};
